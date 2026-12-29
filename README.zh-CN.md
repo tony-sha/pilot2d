@@ -124,7 +124,7 @@ npx pilot2d vm down
 | --- | --- |
 | `pilot2d doctor` | 探测 Node、`ffmpeg`、`ffprobe`、Godot、`uv`、抠图 venv、Chrome、Lima VM、导出模板及可选 `--host <sshHost>`。 |
 | `pilot2d setup <matting\|godot>` | 预演或安装可选隔离工具（`--yes`、`--dry-run`、`--json`）。 |
-| `pilot2d init <dir> --template godot4-2d` | 生成自包含 `1920×1080` Godot 4 工程，内置 `Pilot2DRunner`、战斗手感库与风格化 2D Shader。 |
+| `pilot2d init <dir> --template godot4-2d` | 生成自包含 `1920×1080` Godot 4 工程，内置 `Pilot2DRunner`、战斗与活体表演手感库（含 `locomotion_2d.gd`、`secondary_motion_2d.gd`、`quadruped_rig_2d.gd`）与风格化 2D Shader。 |
 | `pilot2d asset prep <input.png> --art-bible <file> --out <dir>` | 柔边 OKLab 抠图（`--matte chroma\|flood\|ai\|none`、`--key-color #RRGGBB\|auto`、`--feather <0..120>`、`--tolerance <0..255>`、**`--clean-pockets`** 在 `flood` 模式下安全清除封闭平坦底色三角洞并保护内部阴影/白蕾丝）、调色板校准、SDF 法线贴图与 `--godot-tres`。 |
 | `pilot2d asset portrait-lock --base <png> --variants <csv> --out <dir>` | 自动对齐并像素锁定多表情立绘（`--mode patch\|verify`、`--face-roi x,y,w,h`、`--feather 4`、`--max-outside-delta 0`、`--no-zoom`）。 |
 | `pilot2d asset atlas <dir> --out <dir>` | MaxRects 成对漫反射+法线图集打包（`--extrude 2`、`--format godot\|generic`）。 |
@@ -133,7 +133,9 @@ npx pilot2d vm down
 | `pilot2d anim --input <dir\|sheet.png> --out <dir>` | 脚底锚点锁定切图与对齐（`--align-mode tight-bbox\|preserve-cell`、`--matte`、`--fps`、`--emit-frames`）。 |
 | `pilot2d anim build --rig <anim-rig.json> --out <dir>` | 编译多动作配置为统一 Godot 4 `SpriteFrames .tres`、`frame-data.json`、残影、闪白及防僵硬门禁。 |
 | `pilot2d anim smear --from <a.png> --to <b.png> --out <dir>` | 纯 Node 方向性运动残影合成、可选 `--emit-inbetween` 与纯白剪影 `--emit-hit-flash`。 |
-| `pilot2d aesthetic audit (--project <dir> \| --input <path>)` | 防丑像素审计（`--max-halo-pct 2.5`、`--max-seam-delta 18`、`--max-top-void-pct 35`、`--pixel-art`）及 400% 放大拼图。 |
+| `pilot2d anim sheet-ingest --in <sheet> --grid <c>x<r> --out <dir>` | 导入 `.png`/`.jpg`/`.jpeg`/`.webp` 多帧动作表（`--slice-frames`、`--matte flood --clean-pockets`、`--trim-height-lock`、`--anchor bottom-center`），输出 `frames/`、长条图、`.tres`、棋盘格预览与跑步机校验 APNG；或 `--mode parts --part-names <csv>` 切分剪纸骨骼部件表（`parts/`、`parts-contact-sheet.png`、`parts-manifest.json`）。 |
+| `pilot2d anim audit-motion --frames-dir <dir> --actor-boxes <json> --out <dir>` | 抗背景纹理干扰的 `STATIC_SPRITE_SLIDE` 静态滑步审计（中心 60%×65% 内核 ROI + ±2px 配准），输出 `motion-filmstrip.png`、`motion-showcase.apng` 与 `motion-audit-report.json`。 |
+| `pilot2d aesthetic audit (--project <dir> \| --input <path>)` | 防丑像素审计（`--max-halo-pct 2.5`、`--max-seam-delta 18`、`--max-top-void-pct 35`、`--pixel-art`、`--as-screenshots`；`>= 640×360` 不透明 PNG 自动识别为截图）及 400% 放大拼图。 |
 | `pilot2d lint de-ai --project <dir>` | 检查玩家可见文案与 UI 字符串中的设计腔术语及结构反模式（`--rules <file>`）。 |
 | `pilot2d shader audit (--project <dir> \| --input <gdshader>)` | WebGL2 / GLES300 `.gdshader` 静态兼容性与纹理采样预算审计。 |
 | `pilot2d level lint (--input <json> \| --from-tscn <tscn>)` | 碰撞检测、两阶段可达性 BFS（静态/可破坏障碍）、软锁与遮挡检查。 |

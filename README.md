@@ -124,7 +124,7 @@ Separate stage timings from `showcase-metrics.json` (total cold wall-clock `7.8 
 | --- | --- |
 | `pilot2d doctor` | Probe Node, `ffmpeg`, `ffprobe`, Godot, `uv`, matting venv, Chrome, Lima VM, export toolchain, and optional `--host <sshHost>`. |
 | `pilot2d setup <matting\|godot>` | Dry-run or install optional isolated tools (`--yes`, `--dry-run`, `--json`). |
-| `pilot2d init <dir> --template godot4-2d` | Scaffold a self-contained `1920×1080` Godot 4 project with `Pilot2DRunner`, combat feel library, and stylized 2D shaders. |
+| `pilot2d init <dir> --template godot4-2d` | Scaffold a self-contained `1920×1080` Godot 4 project with `Pilot2DRunner`, combat & living performance feel library (`locomotion_2d.gd`, `secondary_motion_2d.gd`, `quadruped_rig_2d.gd`), and stylized 2D shaders. |
 | `pilot2d asset prep <input.png> --art-bible <file> --out <dir>` | Soft OKLab matting (`--matte chroma\|flood\|ai\|none`, `--key-color #RRGGBB\|auto`, `--feather <0..120>`, `--tolerance <0..255>`, **`--clean-pockets`** to remove enclosed flat key-color pockets in `flood` mode while protecting shaded interior art), palette calibration, SDF normal map, and `--godot-tres`. |
 | `pilot2d asset portrait-lock --base <png> --variants <csv> --out <dir>` | Auto-align and pixel-lock multi-variant portraits (`--mode patch\|verify`, `--face-roi x,y,w,h`, `--feather 4`, `--max-outside-delta 0`, `--no-zoom`). |
 | `pilot2d asset atlas <dir> --out <dir>` | MaxRects paired diffuse+normal atlas packer with pixel extrusion (`--extrude 2`, `--format godot\|generic`). |
@@ -133,7 +133,9 @@ Separate stage timings from `showcase-metrics.json` (total cold wall-clock `7.8 
 | `pilot2d anim --input <dir\|sheet.png> --out <dir>` | Slice and align sprite sheets with Foot-Pivot Lock (`--align-mode tight-bbox\|preserve-cell`, `--matte`, `--fps`, `--emit-frames`). |
 | `pilot2d anim build --rig <anim-rig.json> --out <dir>` | Compile multi-clip rigs into unified Godot 4 `SpriteFrames .tres`, `frame-data.json`, smears, hit-flash, and anti-stiff gates. |
 | `pilot2d anim smear --from <a.png> --to <b.png> --out <dir>` | Pure-Node directional motion smear, `--emit-inbetween`, and binary-alpha `#FFFFFF` `--emit-hit-flash`. |
-| `pilot2d aesthetic audit (--project <dir> \| --input <path>)` | Anti-ugly pixel audit (`--max-halo-pct 2.5`, `--max-seam-delta 18`, `--max-top-void-pct 35`, `--pixel-art`) with 400% zoom sheet. |
+| `pilot2d anim sheet-ingest --in <sheet> --grid <c>x<r> --out <dir>` | Ingest `.png`/`.jpg`/`.jpeg`/`.webp` multi-frame sheets (`--slice-frames`, `--matte flood --clean-pockets`, `--trim-height-lock`, `--anchor bottom-center`) emitting `frames/`, strip, `.tres`, preview & treadmill APNGs, OR `--mode parts --part-names <csv>` for cutout puppet anatomy sheets (`parts/`, `parts-contact-sheet.png`, `parts-manifest.json`). |
+| `pilot2d anim audit-motion --frames-dir <dir> --actor-boxes <json> --out <dir>` | Background-texture-immune `STATIC_SPRITE_SLIDE` audit (inner 60%×65% core ROI + ±2px registration) emitting `motion-filmstrip.png`, `motion-showcase.apng`, and `motion-audit-report.json`. |
+| `pilot2d aesthetic audit (--project <dir> \| --input <path>)` | Anti-ugly pixel audit (`--max-halo-pct 2.5`, `--max-seam-delta 18`, `--max-top-void-pct 35`, `--pixel-art`, `--as-screenshots`; opaque PNGs `>= 640×360` auto-classified as screenshots) with 400% zoom sheet. |
 | `pilot2d lint de-ai --project <dir>` | Scan player-facing copy and UI strings for design-doc jargon and structural anti-patterns (`--rules <file>`). |
 | `pilot2d shader audit (--project <dir> \| --input <gdshader>)` | Static WebGL2 / GLES300 `.gdshader` compatibility and tap-budget auditor. |
 | `pilot2d level lint (--input <json> \| --from-tscn <tscn>)` | Collision, two-pass reachability BFS (static vs destructible), softlock, and occluder lint. |

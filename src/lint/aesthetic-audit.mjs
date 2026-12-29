@@ -656,6 +656,14 @@ function composeAestheticZoomSheet(candidates, summaryOk) {
   return sheet;
 }
 
+function isFullyOpaqueImage(image) {
+  const { data } = image;
+  for (let i = 3; i < data.length; i += 4) {
+    if (data[i] === 0) return false;
+  }
+  return true;
+}
+
 /**
  * Run pixel-level aesthetic audit across a Godot project or standalone asset file/directory.
  */
@@ -671,6 +679,7 @@ export function runAestheticAudit({
   maxSeamDelta = 18,
   maxTopVoidPct = 35,
   pixelArt = false,
+  asScreenshots = false,
 } = {}) {
   const hasProject = Boolean(projectDir);
   const hasInput = Boolean(inputPath);
@@ -827,7 +836,21 @@ export function runAestheticAudit({
     }
     filesScanned += 1;
 
-    if (job.category === 'normal-map') {
+    let effectiveCategory = job.category;
+    if (mode === 'input' && effectiveCategory !== 'screenshot' && effectiveCategory !== 'normal-map') {
+      if (asScreenshots) {
+        effectiveCategory = 'screenshot';
+      } else if (
+        effectiveCategory === 'sprite' &&
+        img.width >= 640 &&
+        img.height >= 360 &&
+        isFullyOpaqueImage(img)
+      ) {
+        effectiveCategory = 'screenshot';
+      }
+    }
+
+    if (effectiveCategory === 'normal-map') {
       metrics.push({
         file: job.relPath,
         category: 'normal-map',
@@ -837,7 +860,7 @@ export function runAestheticAudit({
       continue;
     }
 
-    if (job.category === 'screenshot') {
+    if (effectiveCategory === 'screenshot') {
       screenshotsChecked += 1;
       const voidRes = analyzeTopVoidRatio(img);
       const isErr = voidRes.topVoidPct > maxTopVoidPct;
@@ -869,7 +892,7 @@ export function runAestheticAudit({
       continue;
     }
 
-    if (job.category === 'background') {
+    if (effectiveCategory === 'background') {
       backgroundsChecked += 1;
       const seam = analyzeHorizontalSeam(img);
       const isErr = seam.meanDelta > maxSeamDelta;

@@ -439,3 +439,44 @@ export {
   countSemiTransparentEdgePixels,
   measureResidualHaloPct,
 } from './imaging/matte.mjs';
+
+export {
+  SHEET_INGEST_REPORT_SCHEMA_URI,
+  ALLOWED_SHEET_MODES,
+  ALLOWED_SHEET_EXTENSIONS,
+  ALLOWED_SHEET_MATTES,
+  ALLOWED_SHEET_ANCHORS,
+  ALLOWED_DECODE_BACKENDS,
+  validateSheetIngestReport,
+} from './schema/sheet-ingest.mjs';
+
+export {
+  SHEET_MAX_AXIS,
+  SHEET_MAX_CELLS,
+  SHEET_MAX_DIM,
+  SHEET_MAX_CELL_DIM,
+  SHEET_INGEST_REPORT_FILE,
+  PARTS_MANIFEST_FILE,
+  PARTS_CONTACT_SHEET_FILE,
+  parseSheetGridSpec,
+  parseSliceFramesSpec,
+  decodeSheetImage,
+  inferPartPivotNorm,
+  ingestSpriteSheet,
+} from './asset/sheet-ingest.mjs';
+
+export {
+  MOTION_AUDIT_REPORT_SCHEMA_URI,
+  ALLOWED_MOTION_AUDIT_CODES,
+  validateMotionAuditReport,
+} from './schema/motion-audit.mjs';
+
+export {
+  MOTION_MIN_FRAMES,
+  MOTION_MAX_FRAMES,
+  MOTION_MAX_FRAME_DIM,
+  MOTION_FILMSTRIP_FILE,
+  MOTION_SHOWCASE_FILE,
+  MOTION_REPORT_FILE,
+  runMotionAudit,
+} from './lint/motion-audit.mjs';

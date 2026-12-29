@@ -30,6 +30,10 @@ import {
 } from './schema/level-collision.mjs';
 import { buildAnimRig, buildSpriteAnimation } from './asset/anim.mjs';
 import { buildSmearArtifacts } from './asset/anim-smear.mjs';
+import { ingestSpriteSheet } from './asset/sheet-ingest.mjs';
+import { validateSheetIngestReport } from './schema/sheet-ingest.mjs';
+import { runMotionAudit } from './lint/motion-audit.mjs';
+import { validateMotionAuditReport } from './schema/motion-audit.mjs';
 import { prepAsset } from './asset/prep.mjs';
 import { runPortraitLock } from './asset/portrait-lock.mjs';
 import { runAestheticAudit } from './lint/aesthetic-audit.mjs';
@@ -104,11 +108,11 @@ Usage:
   pilot2d doctor [--host <sshHost>] [--remote-godot-bin <winPath>] [--busy-procs <csv>]
           [--allow-busy] [--dry-run] [--json]
   pilot2d setup <matting|godot> [--yes] [--dry-run] [--json]
-  pilot2d validate <art-bible|replay|gate|telemetry|art-gen-spec|art-gen-report|export-report|web-smoke-report|web-perf-report|de-ai-rules|de-ai-report|font-subset-report|anim-report|anim-rig|anim-rig-report|anim-frame-data|level-collision|level-lint-report|shader-audit-report|audio-verify-report|sim-fuzz-report|portrait-lock-report|aesthetic-audit-report> <file> [--json]
+  pilot2d validate <art-bible|replay|gate|telemetry|art-gen-spec|art-gen-report|export-report|web-smoke-report|web-perf-report|de-ai-rules|de-ai-report|font-subset-report|anim-report|anim-rig|anim-rig-report|anim-frame-data|sheet-ingest-report|motion-audit-report|level-collision|level-lint-report|shader-audit-report|audio-verify-report|sim-fuzz-report|portrait-lock-report|aesthetic-audit-report> <file> [--json]
   pilot2d lint de-ai --project <dir> [--rules <file>] [--json]
   pilot2d aesthetic audit (--project <dir> | --input <file-or-dir>) [--screenshots <dir>]
           [--props-dir <rel>] [--backgrounds-dir <rel>] [--sprites-dir <rel>] [--out <outDir>]
-          [--max-halo-pct <2.5>] [--max-seam-delta <18>] [--max-top-void-pct <35>] [--pixel-art] [--json]
+          [--max-halo-pct <2.5>] [--max-seam-delta <18>] [--max-top-void-pct <35>] [--pixel-art] [--as-screenshots] [--json]
   pilot2d shader audit (--project <dir> | --input <file.gdshader>) [--max-screen-texture-passes <1>]
           [--max-texture-taps <16>] [--out <report.json>] [--json]
   pilot2d level lint <--input <level.json> | --from-tscn <scene.tscn>> [--out <report.json>] [--emit-json <out.json>] [--json]
@@ -123,6 +127,13 @@ Usage:
   pilot2d anim smear --from <poseA.png> --to <poseB.png> --out <dir>
           [--direction <auto|right|left|up|down>] [--streak-px <18>] [--trail-alpha <0.55>]
           [--arc-tint <#FFF3D6>] [--emit-inbetween] [--emit-hit-flash] [--json]
+  pilot2d anim sheet-ingest --in <sheet.png|jpg|jpeg|webp> --grid <cols>x<rows> --out <outDir>
+          [--mode <frames|parts>] [--part-names <csv>] [--key-color <#RRGGBB|auto>]
+          [--matte <flood|chroma|none>] [--tolerance <24>] [--feather <18>] [--clean-pockets]
+          [--fps <10>] [--name <animName>] [--anchor <bottom-center|center>] [--trim-height-lock]
+          [--slice-frames <range>] [--no-loop] [--treadmill-speed <120>] [--json]
+  pilot2d anim audit-motion --frames-dir <dir> --actor-boxes <boxes.json> --out <outDir>
+          [--min-displacement-px <24>] [--min-internal-diff-pct <2.5>] [--fps <10>] [--json]
   pilot2d font setup [--dry-run] [--json]
   pilot2d font subset --project <dir> --font <path> [--symbols-font <path>]
           [--license-file <path>] [--symbols-license-file <path>] --out <dir>
@@ -248,8 +259,11 @@ function parseArgs(argv) {
           key === 'sandbox-iframe' ||
           key === 'no-zoom' ||
           key === 'pixel-art' ||
+          key === 'as-screenshots' ||
           key === 'single-html' ||
           key === 'clean-pockets' ||
+          key === 'trim-height-lock' ||
+          key === 'no-loop' ||
           key === 'help' ||
           next === undefined ||
           next.startsWith('--')
@@ -449,6 +463,8 @@ export async function runCli(argv) {
         'anim-rig': validateAnimRig,
         'anim-rig-report': validateAnimRigReport,
         'anim-frame-data': validateAnimFrameData,
+        'sheet-ingest-report': validateSheetIngestReport,
+        'motion-audit-report': validateMotionAuditReport,
         'level-collision': validateLevelCollision,
         'level-lint-report': validateLevelLintReport,
         'shader-audit-report': validateShaderAuditReport,
@@ -576,6 +592,76 @@ export async function runCli(argv) {
       emit(res.report, asJson, (r) =>
         `PASS anim smear: ${Object.values(r.outputs).join(', ')} (dir=${r.direction}, vec=${r.vector.dx},${r.vector.dy}, size=${r.size[0]}x${r.size[1]})`,
       );
+      return res.exitCode;
+    }
+
+    if (cmd === 'anim' && sub === 'sheet-ingest') {
+      const inPath = requireFlag(flags, 'in');
+      const grid = requireFlag(flags, 'grid');
+      const outDir = requireFlag(flags, 'out');
+      const mode = flags.has('mode') ? requireFlag(flags, 'mode') : 'frames';
+      const partNames = flags.has('part-names') ? requireFlag(flags, 'part-names') : undefined;
+      const keyColor = flags.has('key-color') ? requireFlag(flags, 'key-color') : 'auto';
+      const matte = flags.has('matte') ? requireFlag(flags, 'matte') : 'flood';
+      const tolerance = parseFloatFlag(flags, 'tolerance', 0, 255) ?? 24;
+      const feather = parseFloatFlag(flags, 'feather', 0, 120) ?? 18;
+      const cleanPockets = Boolean(flags.get('clean-pockets'));
+      const fps = parseFloatFlag(flags, 'fps', 0.01, 240) ?? 10;
+      const name = flags.has('name') ? requireFlag(flags, 'name') : undefined;
+      const anchor = flags.has('anchor') ? requireFlag(flags, 'anchor') : 'bottom-center';
+      const trimHeightLock = Boolean(flags.get('trim-height-lock'));
+      const sliceFrames = flags.has('slice-frames') ? requireFlag(flags, 'slice-frames') : undefined;
+      const loop = !flags.get('no-loop');
+      const treadmillSpeed = parseFloatFlag(flags, 'treadmill-speed', 0, 2000) ?? 120;
+
+      const res = ingestSpriteSheet({
+        inPath,
+        grid,
+        outDir,
+        mode,
+        partNames,
+        keyColor,
+        matte,
+        tolerance,
+        feather,
+        cleanPockets,
+        fps,
+        name,
+        anchor,
+        trimHeightLock,
+        sliceFrames,
+        loop,
+        treadmillSpeed,
+      });
+      emit(res.report, asJson, (r) =>
+        r.mode === 'parts'
+          ? `PASS anim sheet-ingest (parts): ${r.parts.length} part(s), contactSheet=${r.artifacts.partsContactSheet}, maxHalo=${r.maxHaloPct}%, pockets=${r.cleanedPocketCount}`
+          : `PASS anim sheet-ingest: ${r.name} (${r.frameCount} frames, cell=${r.cellSize[0]}x${r.cellSize[1]}, footDrift=${r.footYDriftPx}px, scaleJitter=${r.scaleJitterPct}%, maxHalo=${r.maxHaloPct}%, backend=${r.decodeBackend})`,
+      );
+      return res.exitCode;
+    }
+
+    if (cmd === 'anim' && sub === 'audit-motion') {
+      const framesDir = requireFlag(flags, 'frames-dir');
+      const actorBoxesPath = requireFlag(flags, 'actor-boxes');
+      const outDir = requireFlag(flags, 'out');
+      const minDisplacementPx = parseFloatFlag(flags, 'min-displacement-px', 0, 10000) ?? 24;
+      const minInternalDiffPct = parseFloatFlag(flags, 'min-internal-diff-pct', 0, 100) ?? 2.5;
+      const fps = parseFloatFlag(flags, 'fps', 0.01, 240) ?? 10;
+
+      const res = runMotionAudit({
+        framesDir,
+        actorBoxesPath,
+        outDir,
+        minDisplacementPx,
+        minInternalDiffPct,
+        fps,
+      });
+      emit(res.report, asJson, (r) => {
+        const base = `${r.ok ? 'PASS' : 'FAIL'} anim audit-motion: ${r.frameCount} frames, actors=${r.actors.length}, findings=${r.findings.length}, filmstrip=${r.artifacts.filmstrip}`;
+        if (r.ok) return base;
+        return `${base}\n` + r.findings.map((f) => `  - [${f.code}] ${f.actor}: ${f.message}`).join('\n');
+      });
       return res.exitCode;
     }
 
@@ -878,6 +964,7 @@ export async function runCli(argv) {
       const maxSeamDelta = parseFloatFlag(flags, 'max-seam-delta', 0, 255) ?? 18;
       const maxTopVoidPct = parseFloatFlag(flags, 'max-top-void-pct', 0, 100) ?? 35;
       const pixelArt = Boolean(flags.get('pixel-art'));
+      const asScreenshots = Boolean(flags.get('as-screenshots'));
 
       const res = runAestheticAudit({
         projectDir,
@@ -891,6 +978,7 @@ export async function runCli(argv) {
         maxSeamDelta,
         maxTopVoidPct,
         pixelArt,
+        asScreenshots,
       });
       emit(res.report, asJson, (r) => {
         const base = `${r.ok ? 'PASS' : 'FAIL'} aesthetic audit: ${r.summary.filesScanned} file(s), sprites=${r.summary.spritesChecked}, bg=${r.summary.backgroundsChecked}, shots=${r.summary.screenshotsChecked}, errors=${r.summary.errorCount}${r.zoomSheetFile ? `, zoom=${r.zoomSheetFile}` : ''}`;
