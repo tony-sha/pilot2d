@@ -368,6 +368,12 @@ test('S1: validateWebSmokeActions accepts valid scripts and strictly rejects mal
     assert.equal(runCli(['validate', 'web-smoke-actions', validPath, '--json']).status, 0);
     assert.equal(runCli(['validate', 'web-smoke-actions', badPath, '--json']).status, 1);
 
+    // P2-2: CLI validate web-smoke-actions must reject symlinked paths (exit 2, SYMLINK_ESCAPE)
+    const linkValidate = runCli(['validate', 'web-smoke-actions', linkPath, '--json']);
+    assert.equal(linkValidate.status, 2, linkValidate.stdout + linkValidate.stderr);
+    const linkValidateJson = JSON.parse(linkValidate.stdout);
+    assert.equal(linkValidateJson.error.code, 'SYMLINK_ESCAPE');
+
     assert.throws(
       () => assertSafeActionsFilePath(linkPath),
       (err) => err.exitCode === 2 && err.code === 'SYMLINK_ESCAPE',
@@ -406,6 +412,17 @@ test('S2 helpers: key mapping, click coordinate mapping (including OOPIF), and p
   assert.equal(digit5.key, '5');
   assert.equal(digit5.code, 'Digit5');
   assert.equal(digit5.windowsVirtualKeyCode, 53);
+
+  // P2-1: Object.prototype keys must never match NAMED_CDP_KEYS
+  for (const protoKey of ['toString', 'valueOf', 'hasOwnProperty', 'constructor', '__proto__']) {
+    const mapped = mapActionKeyToCdp(protoKey);
+    assert.deepEqual(mapped, {
+      key: protoKey,
+      code: protoKey,
+      windowsVirtualKeyCode: 0,
+      nativeVirtualKeyCode: 0,
+    });
+  }
 
   // Coordinate mapping: direct canvas, OOPIF offset sum, viewport, pixel, edge clamp
   const direct = resolveClickCoordinates(
@@ -496,6 +513,34 @@ test('S4: validateWebSmokeReport preserves backwards compatibility and guards ac
     },
   });
   assert.equal(validateWebSmokeReport(badShotFile).ok, false);
+
+  // P2-3: reject stepsExecuted > stepsTotal, "__initial__" screenshot name, and minDiffRatio > maxDiffRatio
+  const tooManyExecuted = makeBaseSmokeReport({
+    actions: { ...withActions.actions, stepsTotal: 2, stepsExecuted: 3 },
+  });
+  assert.equal(validateWebSmokeReport(tooManyExecuted).ok, false);
+
+  const reservedShotName = makeBaseSmokeReport({
+    actions: {
+      ...withActions.actions,
+      screenshots: [{ name: '__initial__', file: 'actions/init.png', width: 1280, height: 720, bytes: 1234 }],
+    },
+  });
+  assert.equal(validateWebSmokeReport(reservedShotName).ok, false);
+
+  const invertedThresholds = makeBaseSmokeReport({
+    actions: {
+      ...withActions.actions,
+      assertions: [
+        {
+          ...withActions.actions.assertions[0],
+          minDiffRatio: 0.75,
+          maxDiffRatio: 0.25,
+        },
+      ],
+    },
+  });
+  assert.equal(validateWebSmokeReport(invertedThresholds).ok, false);
 });
 
 test('S5 (live Chrome): HTTP click + ArrowRight + assertDiff PASS & zero orphan PIDs', { skip: !HAS_CHROME }, () => {
@@ -731,6 +776,71 @@ test('S5 (live Chrome): --file (file://) interactive page click + assertDiff PAS
 
     const reportRaw = fs.readFileSync(path.join(outDir, 'web-smoke-report.json'), 'utf8');
     assert.equal(containsHostPath(reportRaw), false);
+
+    const leaked = listChromeSmokeProcesses().filter((p) => p.profile && !beforeProfiles.has(p.profile));
+    assert.equal(leaked.length, 0, `Surviving Chrome PIDs: ${JSON.stringify(leaked)}`);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('P1-1 (live Chrome): --sandbox-iframe OOPIF keypress before any click reaches canvas & window with exit 0 & 0 orphan PIDs', { skip: !HAS_CHROME }, () => {
+  const root = makeTempDir('pilot2d-p7a-oopif-key-');
+  const webDir = path.join(root, 'web');
+  const outDir = path.join(root, 'out');
+  const actionsPath = path.join(root, 'oopif-key-only.json');
+  try {
+    fs.mkdirSync(webDir, { recursive: true });
+    // Page specifically requires BOTH window AND canvas keydown+keyup to fire with ZERO prior click!
+    const canvasKeyHtml = buildInteractiveWebGl2Html({ title: 'OOPIF key-only test' })
+      .replace(
+        "if (e.code === 'Enter' || e.code === 'Space') {\n      started = true;\n    }",
+        "if (e.code === 'Space') winKeyDown = true; checkAll();",
+      )
+      .replace(
+        "window.addEventListener('keydown', (e) => {",
+        [
+          "let winKeyDown = false, winKeyUp = false, cvKeyDown = false, cvKeyUp = false;",
+          "function checkAll() { if (winKeyDown && winKeyUp && cvKeyDown && cvKeyUp) started = true; }",
+          "canvas.addEventListener('keydown', (e) => { if (!IS_STATIC && e.code === 'Space') { cvKeyDown = true; checkAll(); } });",
+          "canvas.addEventListener('keyup', (e) => { if (!IS_STATIC && e.code === 'Space') { cvKeyUp = true; checkAll(); } });",
+          "window.addEventListener('keyup', (e) => { if (!IS_STATIC && e.code === 'Space') { winKeyUp = true; checkAll(); } });",
+          "window.addEventListener('keydown', (e) => {",
+        ].join('\n  '),
+      );
+    fs.writeFileSync(path.join(webDir, 'index.html'), canvasKeyHtml, 'utf8');
+    fs.writeFileSync(
+      actionsPath,
+      JSON.stringify({
+        defaultWaitAfterActionMs: 100,
+        steps: [
+          { type: 'screenshot', name: 'oopif-key-before' },
+          { type: 'keypress', key: 'Space', holdMs: 180 },
+          { type: 'keypress', key: 'ArrowRight', holdMs: 250 },
+          { type: 'waitMs', ms: 180 },
+          { type: 'screenshot', name: 'oopif-key-after', assertDiffFrom: 'oopif-key-before', minDiffRatio: 0.05 },
+        ],
+      }),
+      'utf8',
+    );
+
+    const beforeProfiles = new Set(listChromeSmokeProcesses().map((p) => p.profile).filter(Boolean));
+    const res = runCli([
+      'web', 'smoke',
+      '--dir', webDir,
+      '--sandbox-iframe',
+      '--out', outDir,
+      '--actions', actionsPath,
+      '--timeout-ms', '20000',
+      '--settle-ms', '300',
+      '--json',
+    ]);
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    const json = JSON.parse(res.stdout);
+    assert.equal(json.ok, true);
+    assert.equal(json.sandboxIframe, true);
+    assert.equal(json.actions.passed, true);
+    assert.ok(json.actions.assertions[0].diffRatio > 0.05, `diffRatio=${json.actions.assertions[0].diffRatio}`);
 
     const leaked = listChromeSmokeProcesses().filter((p) => p.profile && !beforeProfiles.has(p.profile));
     assert.equal(leaked.length, 0, `Surviving Chrome PIDs: ${JSON.stringify(leaked)}`);

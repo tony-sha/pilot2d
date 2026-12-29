@@ -140,8 +140,11 @@ function checkActionsSummary(actions, pointer, c) {
   ) {
     c.add(joinPointer(pointer, 'scriptName'), 'Expected a safe single-segment basename without host paths');
   }
-  checkNumberRange(actions.stepsTotal, joinPointer(pointer, 'stepsTotal'), c, { min: 0, max: MAX_ACTION_STEPS, integer: true });
-  checkNumberRange(actions.stepsExecuted, joinPointer(pointer, 'stepsExecuted'), c, { min: 0, max: MAX_ACTION_STEPS, integer: true });
+  const totalOk = checkNumberRange(actions.stepsTotal, joinPointer(pointer, 'stepsTotal'), c, { min: 0, max: MAX_ACTION_STEPS, integer: true });
+  const execOk = checkNumberRange(actions.stepsExecuted, joinPointer(pointer, 'stepsExecuted'), c, { min: 0, max: MAX_ACTION_STEPS, integer: true });
+  if (totalOk && execOk && actions.stepsExecuted > actions.stepsTotal) {
+    c.add(joinPointer(pointer, 'stepsExecuted'), 'Must be <= stepsTotal');
+  }
   checkNumberRange(actions.durationMs, joinPointer(pointer, 'durationMs'), c, { min: 0 });
   if (typeof actions.passed !== 'boolean') {
     c.add(joinPointer(pointer, 'passed'), 'Expected boolean');
@@ -166,7 +169,13 @@ function checkActionsSummary(actions, pointer, c) {
         return;
       }
       checkUnknownKeys(shot, ACTION_SCREENSHOT_KEYS, sPtr, c);
-      if (typeof shot.name !== 'string' || !SCREENSHOT_NAME_RE.test(shot.name) || shot.name.includes('..') || containsHostPath(shot.name)) {
+      if (
+        typeof shot.name !== 'string' ||
+        shot.name === INITIAL_BASELINE_NAME ||
+        !SCREENSHOT_NAME_RE.test(shot.name) ||
+        shot.name.includes('..') ||
+        containsHostPath(shot.name)
+      ) {
         c.add(joinPointer(sPtr, 'name'), 'Expected a safe screenshot name');
       }
       if (!isSafeRelativePath(shot.file) || containsHostPath(shot.file)) {
@@ -214,11 +223,16 @@ function checkActionsSummary(actions, pointer, c) {
       if (entry.diffRatio !== null && entry.diffRatio !== undefined) {
         checkNumberRange(entry.diffRatio, joinPointer(aPtr, 'diffRatio'), c, { min: 0, max: 1 });
       }
+      let minOk = false;
+      let maxOk = false;
       if (entry.minDiffRatio !== undefined && entry.minDiffRatio !== null) {
-        checkNumberRange(entry.minDiffRatio, joinPointer(aPtr, 'minDiffRatio'), c, { min: 0, max: 1 });
+        minOk = checkNumberRange(entry.minDiffRatio, joinPointer(aPtr, 'minDiffRatio'), c, { min: 0, max: 1 });
       }
       if (entry.maxDiffRatio !== undefined && entry.maxDiffRatio !== null) {
-        checkNumberRange(entry.maxDiffRatio, joinPointer(aPtr, 'maxDiffRatio'), c, { min: 0, max: 1 });
+        maxOk = checkNumberRange(entry.maxDiffRatio, joinPointer(aPtr, 'maxDiffRatio'), c, { min: 0, max: 1 });
+      }
+      if (minOk && maxOk && entry.minDiffRatio > entry.maxDiffRatio) {
+        c.add(aPtr, 'minDiffRatio must be <= maxDiffRatio');
       }
       if (entry.roi !== undefined && entry.roi !== null) {
         validateActionRoi(entry.roi, joinPointer(aPtr, 'roi'), c);

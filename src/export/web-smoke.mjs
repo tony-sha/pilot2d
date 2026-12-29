@@ -352,7 +352,7 @@ export function assertSafeActionsFilePath(targetPath, label = '--actions') {
   return { filePath: contained, spec: data };
 }
 
-const NAMED_CDP_KEYS = Object.freeze({
+const NAMED_CDP_KEYS = Object.freeze(Object.assign(Object.create(null), {
   Enter: { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: '\r' },
   Space: { key: ' ', code: 'Space', windowsVirtualKeyCode: 32, nativeVirtualKeyCode: 32, text: ' ' },
   ' ': { key: ' ', code: 'Space', windowsVirtualKeyCode: 32, nativeVirtualKeyCode: 32, text: ' ' },
@@ -380,15 +380,15 @@ const NAMED_CDP_KEYS = Object.freeze({
   Meta: { key: 'Meta', code: 'MetaLeft', windowsVirtualKeyCode: 91, nativeVirtualKeyCode: 91 },
   MetaLeft: { key: 'Meta', code: 'MetaLeft', windowsVirtualKeyCode: 91, nativeVirtualKeyCode: 91 },
   MetaRight: { key: 'Meta', code: 'MetaRight', windowsVirtualKeyCode: 92, nativeVirtualKeyCode: 92 },
-});
+}));
 
-const MOUSE_BUTTON_MASKS = Object.freeze({
+const MOUSE_BUTTON_MASKS = Object.freeze(Object.assign(Object.create(null), {
   left: 1,
   right: 2,
   middle: 4,
-});
+}));
 
-const ASCII_PUNCT_MAP = Object.freeze({
+const ASCII_PUNCT_MAP = Object.freeze(Object.assign(Object.create(null), {
   '-': { code: 'Minus', vk: 189 },
   '=': { code: 'Equal', vk: 187 },
   '[': { code: 'BracketLeft', vk: 219 },
@@ -400,7 +400,7 @@ const ASCII_PUNCT_MAP = Object.freeze({
   '.': { code: 'Period', vk: 190 },
   '/': { code: 'Slash', vk: 191 },
   '`': { code: 'Backquote', vk: 192 },
-});
+}));
 
 /**
  * Map a W3C/Godot key name (e.g. `ArrowRight`, `KeyA`, `Digit1`, `Enter`, `Space`, `a`)
@@ -410,7 +410,7 @@ export function mapActionKeyToCdp(rawKey) {
   if (typeof rawKey !== 'string' || rawKey.length === 0) {
     throw new Pilot2DError('Invalid key name', 2, 'INVALID_WEB_SMOKE_ACTIONS');
   }
-  if (NAMED_CDP_KEYS[rawKey]) {
+  if (Object.hasOwn(NAMED_CDP_KEYS, rawKey)) {
     return { ...NAMED_CDP_KEYS[rawKey] };
   }
   const keyCodeMatch = rawKey.match(/^Key([A-Z])$/);
@@ -448,7 +448,7 @@ export function mapActionKeyToCdp(rawKey) {
       const vk = ch.charCodeAt(0);
       return { key: ch, code: `Digit${ch}`, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, text: ch };
     }
-    if (ASCII_PUNCT_MAP[ch]) {
+    if (Object.hasOwn(ASCII_PUNCT_MAP, ch)) {
       const info = ASCII_PUNCT_MAP[ch];
       return { key: ch, code: info.code, windowsVirtualKeyCode: info.vk, nativeVirtualKeyCode: info.vk, text: ch };
     }
@@ -1809,6 +1809,37 @@ export async function runWebSmoke({
         const capturedImages = new Map();
         const heldKeys = new Map();
 
+        const resolveKeyDispatchSession = async (timeoutBudgetMs) => {
+          if (!sandboxIframe) return sessionId;
+          // Focus host <iframe> on main session (no fake click!)
+          await cdp.send(
+            'Runtime.evaluate',
+            { expression: `(() => { const f = document.querySelector('iframe'); if (f && typeof f.focus === 'function') f.focus(); })()` },
+            sessionId,
+            timeoutBudgetMs,
+          ).catch(() => {});
+          const target = await resolveProbeTarget();
+          const keySessionId = target?.targetSessionId || sessionId;
+          // Focus inner window & canvas on the OOPIF session without dispatching any fake mouse click
+          await cdp.send(
+            'Runtime.evaluate',
+            {
+              expression: `(() => {
+                if (typeof window.focus === 'function') window.focus();
+                const c = document.querySelector('canvas');
+                if (c) {
+                  if (!c.hasAttribute('tabindex')) c.setAttribute('tabindex', '0');
+                  if (typeof c.focus === 'function') c.focus();
+                }
+              })()`,
+              ...(target?.contextId !== undefined ? { contextId: target.contextId } : {}),
+            },
+            keySessionId,
+            timeoutBudgetMs,
+          ).catch(() => {});
+          return keySessionId;
+        };
+
         const waitWithDeadline = async (ms) => {
           const targetEnd = Date.now() + Math.max(0, ms);
           while (Date.now() < targetEnd) {
@@ -1959,7 +1990,7 @@ export async function runWebSmoke({
                 }
                 const { x, y } = resolveClickCoordinates(step, rects);
                 const button = step.button ?? 'left';
-                const buttonMask = MOUSE_BUTTON_MASKS[button] ?? 1;
+                const buttonMask = Object.hasOwn(MOUSE_BUTTON_MASKS, button) ? MOUSE_BUTTON_MASKS[button] : 1;
                 const clickCount = step.clickCount ?? 1;
                 const holdMs = step.holdMs ?? 40;
 
@@ -2015,8 +2046,9 @@ export async function runWebSmoke({
                 const cdpKey = mapActionKeyToCdp(step.key);
                 const holdMs = step.holdMs ?? 120;
                 const keyId = cdpKey.code || cdpKey.key;
-                await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', ...cdpKey }, sessionId, remainingMs());
-                heldKeys.set(keyId, cdpKey);
+                const dispatchSessionId = await resolveKeyDispatchSession(remainingMs());
+                await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', ...cdpKey }, dispatchSessionId, remainingMs());
+                heldKeys.set(keyId, { cdpKey, dispatchSessionId });
                 const okWait = await waitWithDeadline(holdMs);
                 const upParams = {
                   type: 'keyUp',
@@ -2025,7 +2057,7 @@ export async function runWebSmoke({
                   windowsVirtualKeyCode: cdpKey.windowsVirtualKeyCode,
                   nativeVirtualKeyCode: cdpKey.nativeVirtualKeyCode,
                 };
-                await cdp.send('Input.dispatchKeyEvent', upParams, sessionId, 1500).catch(() => {});
+                await cdp.send('Input.dispatchKeyEvent', upParams, dispatchSessionId, 1500).catch(() => {});
                 heldKeys.delete(keyId);
                 stepsExecuted += 1;
                 if (!okWait) {
@@ -2048,8 +2080,9 @@ export async function runWebSmoke({
               } else if (step.type === 'keydown') {
                 const cdpKey = mapActionKeyToCdp(step.key);
                 const keyId = cdpKey.code || cdpKey.key;
-                await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', ...cdpKey }, sessionId, remainingMs());
-                heldKeys.set(keyId, cdpKey);
+                const dispatchSessionId = await resolveKeyDispatchSession(remainingMs());
+                await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', ...cdpKey }, dispatchSessionId, remainingMs());
+                heldKeys.set(keyId, { cdpKey, dispatchSessionId });
                 stepsExecuted += 1;
                 if (!isLastStep && defaultWait > 0) {
                   const okPost = await waitWithDeadline(defaultWait);
@@ -2063,6 +2096,8 @@ export async function runWebSmoke({
               } else if (step.type === 'keyup') {
                 const cdpKey = mapActionKeyToCdp(step.key);
                 const keyId = cdpKey.code || cdpKey.key;
+                const heldEntry = heldKeys.get(keyId);
+                const dispatchSessionId = heldEntry?.dispatchSessionId ?? await resolveKeyDispatchSession(remainingMs());
                 const upParams = {
                   type: 'keyUp',
                   key: cdpKey.key,
@@ -2070,7 +2105,7 @@ export async function runWebSmoke({
                   windowsVirtualKeyCode: cdpKey.windowsVirtualKeyCode,
                   nativeVirtualKeyCode: cdpKey.nativeVirtualKeyCode,
                 };
-                await cdp.send('Input.dispatchKeyEvent', upParams, sessionId, remainingMs());
+                await cdp.send('Input.dispatchKeyEvent', upParams, dispatchSessionId, remainingMs());
                 heldKeys.delete(keyId);
                 stepsExecuted += 1;
                 if (!isLastStep && defaultWait > 0) {
@@ -2120,8 +2155,9 @@ export async function runWebSmoke({
               }
             }
           } finally {
-            // Always release every key still marked held so focus/input state never sticks
-            for (const [keyId, cdpKey] of heldKeys.entries()) {
+            // Always release every key still marked held on the exact CDP session that received keyDown
+            for (const [keyId, entry] of heldKeys.entries()) {
+              const { cdpKey, dispatchSessionId } = entry;
               try {
                 await cdp.send(
                   'Input.dispatchKeyEvent',
@@ -2132,7 +2168,7 @@ export async function runWebSmoke({
                     windowsVirtualKeyCode: cdpKey.windowsVirtualKeyCode,
                     nativeVirtualKeyCode: cdpKey.nativeVirtualKeyCode,
                   },
-                  sessionId,
+                  dispatchSessionId,
                   1500,
                 );
               } catch {

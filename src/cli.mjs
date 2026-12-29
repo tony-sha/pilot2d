@@ -461,6 +461,22 @@ export async function runCli(argv) {
           'USAGE_ERROR',
         );
       }
+      if (sub === 'web-smoke-actions') {
+        const resolved = path.resolve(arg3);
+        let stat;
+        try {
+          stat = fs.lstatSync(resolved);
+        } catch (err) {
+          throw new Pilot2DError(`Cannot access file "${arg3}": ${err.message}`, 2, 'ENOENT');
+        }
+        if (stat.isSymbolicLink()) {
+          throw new Pilot2DError(
+            'Path containment violation: refusing symlink for web-smoke-actions',
+            2,
+            'SYMLINK_ESCAPE',
+          );
+        }
+      }
       const data = readJsonFileSafe(arg3);
       const validators = {
         'art-bible': validateArtBible,
