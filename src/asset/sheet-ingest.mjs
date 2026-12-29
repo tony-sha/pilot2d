@@ -198,17 +198,7 @@ export function decodeSheetImage(inputPath) {
         decodeBackend = 'ffmpeg';
       }
 
-      if (!decodedOk && process.platform === 'darwin' && ext !== '.webp') {
-        const sipsRes = spawnFileCapture(
-          'sips',
-          ['-s', 'format', 'png', safePath, '--out', tmpPng],
-          { timeout: 30_000 },
-        );
-        if (!sipsRes.error && sipsRes.status === 0 && fs.existsSync(tmpPng) && fs.statSync(tmpPng).size > 0) {
-          decodedOk = true;
-          decodeBackend = 'sips';
-        }
-      } else if (!decodedOk && process.platform === 'darwin' && ext === '.webp') {
+      if (!decodedOk && process.platform === 'darwin') {
         const sipsRes = spawnFileCapture(
           'sips',
           ['-s', 'format', 'png', safePath, '--out', tmpPng],
@@ -438,7 +428,7 @@ function drawPreviewApng({ cells, name, fps, anchorX, footY, footYDriftPx }) {
     fillRect(canvas, 0, fy, canvasW, footerH, [13, 17, 23, 255]);
     drawText(
       canvas,
-      `F${String(i).padStart(2, '0')}/${cells.length}  ${fps}FPS  DRIFT:${footYDriftPx}PX`,
+      `F${String(i + 1).padStart(2, '0')}/${String(cells.length).padStart(2, '0')}  ${fps}FPS  DRIFT:${footYDriftPx}PX`,
       10,
       fy + 8,
       [148, 163, 184, 255],
@@ -513,8 +503,9 @@ function drawTreadmillApng({ cells, name, fps, anchorX, footY, treadmillSpeed, s
       const isMajor = Math.abs(worldX % tickMajorPx) < 1;
       const h = isMajor ? 18 : 9;
       fillRect(canvas, tx, floorScreenY, isMajor ? 2 : 1, h, isMajor ? [248, 250, 252, 255] : [148, 163, 184, 255]);
-      if (isMajor && tx + 24 < canvasW) {
-        drawText(canvas, `${Math.round(worldX / effScale)}`, tx + 4, floorScreenY + 12, [196, 208, 224, 255], 1);
+      if (isMajor && tx + 26 < canvasW) {
+        const labelX = tx < 2 ? tx + 6 : tx + 4;
+        drawText(canvas, `${Math.round(worldX / effScale)}`, labelX, floorScreenY + 12, [196, 208, 224, 255], 1);
       }
     }
 
@@ -551,7 +542,7 @@ function drawTreadmillApng({ cells, name, fps, anchorX, footY, treadmillSpeed, s
     fillRect(canvas, 0, fy, canvasW, footerH, [10, 13, 19, 255]);
     drawText(
       canvas,
-      `FRAME ${String(i + 1).padStart(2, '0')}/${String(cells.length).padStart(2, '0')}  |  ${fps}FPS  |  FLOOR_LINE=Y:${floorScreenY}`,
+      `F${String(i + 1).padStart(2, '0')}/${String(cells.length).padStart(2, '0')}  |  ${fps}FPS  |  FLOOR_LINE=Y:${floorScreenY}`,
       12,
       fy + 8,
       [148, 163, 184, 255],

@@ -737,6 +737,22 @@ func _init() -> void:
 		quad.step_jump(0.02)
 	assert(_quad_landed_count == 1, "Quad jump_landed must fire once")
 
+	# P1-2 & P2-3: Free limb, tail segment, ear, and shadow mid-simulation + pass NAN/INF velocity
+	loco.update_locomotion(Vector2(NAN, INF), 0.016)
+	sec.step(Vector2(NAN, INF), 0.016)
+	assert(is_finite(cape.rotation), "Secondary rotation must stay finite after NAN/INF velocity")
+	fl.free()
+	t0.free()
+	e0.free()
+	q_shadow.free()
+	for _s in range(10):
+		quad.update_gait(Vector2(NAN, INF), 0.016)
+		quad.update_gait(Vector2(180.0, 0.0), 0.016)
+	assert(is_finite(fr.rotation) and is_finite(t1.rotation), "Remaining rig parts must stay finite after freeing siblings")
+	quad.start_arc_jump(Vector2(0, 0), Vector2(60, 0), 40.0, 0.24, 0.04)
+	for _s in range(20):
+		quad.step_jump(0.02)
+
 	root.queue_free()
 	print("PILOT2D_P6_GODOT_SMOKE_OK")
 	quit(0)
@@ -798,6 +814,123 @@ test('K4: aesthetic audit auto-classifies opaque viewport PNGs (>= 640x360) as s
     const forcedReport = JSON.parse(forcedRes.stdout);
     assert.equal(forcedReport.summary.screenshotsChecked, 1);
     assert.equal(forcedReport.findings[0].code, 'AESTHETIC_TOP_VOID_RATIO');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// =============================================================================
+// Rework #1 Regressions — P1-1 multi-actor same-Y-band, P2-1 diagonal scroll, P2-2 OOB box
+// =============================================================================
+
+test('P1-1: multi-actor same-Y-band flags only frozen sliding sprite while animated walker passes', () => {
+  const tmp = makeTempDir('pilot2d-p6-p11-');
+  try {
+    const framesDir = path.join(tmp, 'frames');
+    const outDir = path.join(tmp, 'out');
+    fs.mkdirSync(framesDir, { recursive: true });
+    const frozenActor = makeSolidActorSprite(0);
+    const boxes = [];
+    for (let i = 0; i < 6; i += 1) {
+      // Wide textured floor with BOTH actors on exact same Y-band (ay=78)
+      const scene = drawTexturedFloorScene(680, 240, i * 16);
+      const sx = 40 + i * 28; // sliding actor on the left
+      const wx = 340 + i * 28; // animated walker on the right (same Y-band!)
+      const ay = 78;
+      compositeActorOpaque(scene, frozenActor, sx, ay);
+      compositeActorOpaque(scene, makeSolidActorSprite(i), wx, ay);
+      fs.writeFileSync(path.join(framesDir, `f0${i}.png`), encodePng(scene));
+      boxes.push({ frame: i, actor: 'slider', x: sx - 14, y: ay - 6, w: frozenActor.width + 28, h: frozenActor.height + 24 });
+      boxes.push({ frame: i, actor: 'walker', x: wx - 14, y: ay - 6, w: frozenActor.width + 28, h: frozenActor.height + 24 });
+    }
+    const boxesPath = path.join(tmp, 'boxes.json');
+    fs.writeFileSync(boxesPath, JSON.stringify({ boxes }));
+
+    const res = runCli([
+      'anim', 'audit-motion',
+      '--frames-dir', framesDir,
+      '--actor-boxes', boxesPath,
+      '--out', outDir,
+      '--json',
+    ]);
+    assert.equal(res.status, 1, res.stdout + res.stderr);
+    const report = JSON.parse(res.stdout);
+    assert.equal(report.ok, false);
+    assert.equal(report.findings.length, 1);
+    assert.equal(report.findings[0].actor, 'slider');
+    assert.equal(report.findings[0].code, 'STATIC_SPRITE_SLIDE');
+    const byActor = new Map(report.actors.map((a) => [a.actor, a]));
+    assert.equal(byActor.get('slider').status, 'fail');
+    assert.ok(byActor.get('slider').medianCoreDiffPct < 2.5);
+    assert.equal(byActor.get('walker').status, 'pass');
+    assert.ok(byActor.get('walker').medianCoreDiffPct >= 2.5);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('P2-1 & P2-2: diagonal scrolling background still triggers STATIC_SPRITE_SLIDE; out-of-bounds/tiny-overlap boxes exit 2', () => {
+  const tmp = makeTempDir('pilot2d-p6-p21-');
+  try {
+    const framesDir = path.join(tmp, 'frames-diag');
+    const outDir = path.join(tmp, 'out-diag');
+    fs.mkdirSync(framesDir, { recursive: true });
+    const frozenActor = makeSolidActorSprite(0);
+    const boxes = [];
+    for (let i = 0; i < 6; i += 1) {
+      const img = createImage(420, 260, [28, 34, 48, 255]);
+      // Diagonally scrolling textured tile pattern covering entire scene (dx=-12, dy=-8 per frame)
+      for (let y = 0; y < img.height; y += 1) {
+        const wy = y + i * 8;
+        for (let x = 0; x < img.width; x += 1) {
+          const wx = x + i * 12;
+          const edge = wx % 16 === 0 || wy % 16 === 0;
+          const chk = (Math.floor(wx / 16) + Math.floor(wy / 16)) % 2 === 0;
+          const r = edge ? 30 : (chk ? 104 : 62);
+          const g = edge ? 28 : (chk ? 96 : 58);
+          const b = edge ? 26 : (chk ? 84 : 54);
+          setPixel(img, x, y, r, g, b, 255);
+        }
+      }
+      const ax = 48 + i * 28;
+      const ay = 78;
+      compositeActorOpaque(img, frozenActor, ax, ay);
+      fs.writeFileSync(path.join(framesDir, `f0${i}.png`), encodePng(img));
+      boxes.push({ frame: i, actor: 'player', x: ax - 14, y: ay - 6, w: frozenActor.width + 28, h: frozenActor.height + 24 });
+    }
+    const boxesPath = path.join(tmp, 'diag-boxes.json');
+    fs.writeFileSync(boxesPath, JSON.stringify({ boxes }));
+
+    const diagRes = runCli([
+      'anim', 'audit-motion',
+      '--frames-dir', framesDir,
+      '--actor-boxes', boxesPath,
+      '--out', outDir,
+      '--json',
+    ]);
+    assert.equal(diagRes.status, 1, diagRes.stdout + diagRes.stderr);
+    const diagReport = JSON.parse(diagRes.stdout);
+    assert.equal(diagReport.findings[0].code, 'STATIC_SPRITE_SLIDE');
+    assert.ok(diagReport.actors[0].medianCoreDiffPct < 2.5);
+
+    // P2-2: Out-of-bounds / sub-4x4 overlap box must exit 2
+    const oobBoxes = [
+      { frame: 0, actor: 'ghost', x: 900, y: 900, w: 64, h: 64 },
+      { frame: 1, actor: 'ghost', x: 920, y: 900, w: 64, h: 64 },
+    ];
+    const oobPath = path.join(tmp, 'oob.json');
+    fs.writeFileSync(oobPath, JSON.stringify(oobBoxes));
+    const oobRes = runCli(['anim', 'audit-motion', '--frames-dir', framesDir, '--actor-boxes', oobPath, '--out', path.join(tmp, 'out-oob')]);
+    assert.equal(oobRes.status, 2);
+
+    const tinyBoxes = [
+      { frame: 0, actor: 'tiny', x: 418, y: 258, w: 20, h: 20 }, // 2x2 overlap
+      { frame: 1, actor: 'tiny', x: 418, y: 258, w: 20, h: 20 },
+    ];
+    const tinyPath = path.join(tmp, 'tiny.json');
+    fs.writeFileSync(tinyPath, JSON.stringify(tinyBoxes));
+    const tinyRes = runCli(['anim', 'audit-motion', '--frames-dir', framesDir, '--actor-boxes', tinyPath, '--out', path.join(tmp, 'out-tiny')]);
+    assert.equal(tinyRes.status, 2);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

@@ -38,9 +38,10 @@ func register_part(node: Node2D, config: Dictionary = {}) -> void:
 ## Unregister a previously registered Node2D and restore its base transform if valid.
 func unregister_part(node: Node2D) -> void:
 	for i in range(_parts.size() - 1, -1, -1):
-		var target = _parts[i].get("node", null)
-		if target == node:
-			if target != null and is_instance_valid(target):
+		var raw_target = _parts[i].get("node", null)
+		if raw_target == node:
+			if raw_target != null and is_instance_valid(raw_target):
+				var target: Node2D = raw_target as Node2D
 				target.rotation = float(_parts[i].get("base_rotation", 0.0))
 				target.scale = _parts[i].get("base_scale", Vector2.ONE)
 			_parts.remove_at(i)
@@ -60,10 +61,11 @@ func step(parent_velocity: Vector2, delta: float) -> void:
 
 	for i in range(_parts.size() - 1, -1, -1):
 		var entry: Dictionary = _parts[i]
-		var node = entry.get("node", null)
-		if node == null or not is_instance_valid(node):
+		var raw_node = entry.get("node", null)
+		if raw_node == null or not is_instance_valid(raw_node):
 			_parts.remove_at(i)
 			continue
+		var node: Node2D = raw_node as Node2D
 
 		var max_rad := deg_to_rad(float(entry["max_angle_deg"]))
 		var stiffness := float(entry["stiffness"])
@@ -109,8 +111,9 @@ func get_part_state(node: Node2D) -> Dictionary:
 
 func _restore_all() -> void:
 	for entry in _parts:
-		var node = entry.get("node", null)
-		if node != null and is_instance_valid(node):
+		var raw_node = entry.get("node", null)
+		if raw_node != null and is_instance_valid(raw_node):
+			var node: Node2D = raw_node as Node2D
 			node.rotation = float(entry.get("base_rotation", 0.0))
 			node.scale = entry.get("base_scale", Vector2.ONE)
 

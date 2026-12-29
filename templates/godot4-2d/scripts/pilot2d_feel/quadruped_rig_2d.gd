@@ -74,7 +74,6 @@ var _base_shadow_alpha: float = 1.0
 var _preset_name: String = "trot"
 var _gait_phase: float = 0.0
 var _secondary_phase: float = 0.0
-var _limb_phases: Dictionary = {}
 var _limb_states: Dictionary = {}
 var _tail_config: Dictionary = {
 	"wave_hz": 2.2,
@@ -107,20 +106,20 @@ func _ready() -> void:
 func bind_limbs(limbs: Dictionary, body_node: Node2D = null, shadow_node: Node2D = null) -> void:
 	_restore_base_transforms()
 	_limbs.clear()
-	_limb_phases.clear()
 	_limb_states.clear()
 
 	for key in ["fl", "fr", "bl", "br"]:
-		if limbs.has(key) and limbs[key] is Node2D and is_instance_valid(limbs[key]):
-			var node: Node2D = limbs[key]
-			_limbs[key] = {
-				"node": node,
-				"base_pos": node.position,
-				"base_rot": node.rotation,
-				"base_scale": node.scale,
-			}
-			_limb_phases[key] = 0.0
-			_limb_states[key] = { "stance": true, "lift": 0.0, "offset_x": 0.0, "phase": 0.0 }
+		if limbs.has(key):
+			var raw_node = limbs[key]
+			if raw_node != null and is_instance_valid(raw_node) and raw_node is Node2D:
+				var node: Node2D = raw_node as Node2D
+				_limbs[key] = {
+					"node": node,
+					"base_pos": node.position,
+					"base_rot": node.rotation,
+					"base_scale": node.scale,
+				}
+				_limb_states[key] = { "stance": true, "lift": 0.0, "offset_x": 0.0, "phase": 0.0 }
 
 	_body = body_node if (body_node != null and is_instance_valid(body_node)) else null
 	if _body != null:
@@ -168,11 +167,6 @@ func set_gait_preset(preset_name: String) -> void:
 	if not GAIT_PRESETS.has(preset_name):
 		return
 	_preset_name = preset_name
-	var preset: Dictionary = GAIT_PRESETS[preset_name]
-	var phases: Dictionary = preset["phases"]
-	for key in _limbs.keys():
-		var offset := float(phases.get(key, 0.0))
-		_limb_phases[key] = fposmod(_gait_phase + offset, 1.0)
 
 func get_gait_preset() -> String:
 	return _preset_name
@@ -182,6 +176,8 @@ func update_gait(velocity: Vector2, delta: float) -> Dictionary:
 	var dt := clampf(delta, 0.0, 0.05) if (is_finite(delta) and delta > 0.0) else 0.0
 	var preset: Dictionary = GAIT_PRESETS.get(_preset_name, GAIT_PRESETS["trot"])
 	var vx := velocity.x if is_finite(velocity.x) else 0.0
+	var vy := velocity.y if is_finite(velocity.y) else 0.0
+	var safe_vel := Vector2(vx, vy)
 	var speed := absf(vx)
 	var dir := 1.0 if vx >= 0.0 else -1.0
 	var speed_ratio := clampf(speed / maxf(1.0, ref_speed), 0.0, 2.0)
@@ -202,9 +198,10 @@ func update_gait(velocity: Vector2, delta: float) -> Dictionary:
 
 	for key in _limbs.keys():
 		var info: Dictionary = _limbs[key]
-		var node: Node2D = info["node"]
-		if not is_instance_valid(node):
+		var raw_node = info.get("node", null)
+		if raw_node == null or not is_instance_valid(raw_node):
 			continue
+		var node: Node2D = raw_node as Node2D
 		var base_pos: Vector2 = info["base_pos"]
 		var base_rot: float = float(info["base_rot"])
 		var p_offset := float(phases.get(key, 0.0))
@@ -266,7 +263,7 @@ func update_gait(velocity: Vector2, delta: float) -> Dictionary:
 		var breath := sin(_secondary_phase * 0.7) * 0.015 if speed <= 4.0 else 0.0
 		_body.scale = Vector2(_base_body_scale.x * (1.0 - breath * 0.5), _base_body_scale.y * (1.0 + breath))
 
-	_update_tail_and_ears(velocity, speed_ratio, dt)
+	_update_tail_and_ears(safe_vel, speed_ratio, dt)
 
 	return {
 		"preset": _preset_name,
@@ -284,10 +281,11 @@ func _update_tail_and_ears(velocity: Vector2, speed_ratio: float, dt: float) -> 
 
 	for i in range(_tail_segments.size() - 1, -1, -1):
 		var seg_info: Dictionary = _tail_segments[i]
-		var node = seg_info.get("node", null)
-		if node == null or not is_instance_valid(node):
+		var raw_node = seg_info.get("node", null)
+		if raw_node == null or not is_instance_valid(raw_node):
 			_tail_segments.remove_at(i)
 			continue
+		var node: Node2D = raw_node as Node2D
 		var gain := 0.65 + 0.35 * float(i)
 		var wave := sin(_secondary_phase * wave_hz - float(i) * phase_lag) * amp_rad * gain
 		var lag := -velocity.x * tail_vel_lag * (0.5 + 0.25 * float(i))
@@ -303,10 +301,11 @@ func _update_tail_and_ears(velocity: Vector2, speed_ratio: float, dt: float) -> 
 
 	for i in range(_ears.size() - 1, -1, -1):
 		var ear_info: Dictionary = _ears[i]
-		var node = ear_info.get("node", null)
-		if node == null or not is_instance_valid(node):
+		var raw_ear = ear_info.get("node", null)
+		if raw_ear == null or not is_instance_valid(raw_ear):
 			_ears.remove_at(i)
 			continue
+		var node: Node2D = raw_ear as Node2D
 		var sway := sin(_secondary_phase * ear_hz + float(i) * 0.9) * ear_amp * (0.4 + 0.6 * speed_ratio)
 		var lag := -velocity.x * ear_lag
 		var target := clampf(sway + lag, -ear_max, ear_max)
@@ -431,20 +430,23 @@ func _apply_shadow_pose(ground_pos: Vector2, height: float) -> void:
 
 func _restore_tail() -> void:
 	for seg_info in _tail_segments:
-		var node = seg_info.get("node", null)
-		if node != null and is_instance_valid(node):
+		var raw_node = seg_info.get("node", null)
+		if raw_node != null and is_instance_valid(raw_node):
+			var node: Node2D = raw_node as Node2D
 			node.rotation = float(seg_info.get("base_rot", 0.0))
 
 func _restore_ears() -> void:
 	for ear_info in _ears:
-		var node = ear_info.get("node", null)
-		if node != null and is_instance_valid(node):
+		var raw_node = ear_info.get("node", null)
+		if raw_node != null and is_instance_valid(raw_node):
+			var node: Node2D = raw_node as Node2D
 			node.rotation = float(ear_info.get("base_rot", 0.0))
 
 func _restore_base_transforms() -> void:
 	for info in _limbs.values():
-		var node = info.get("node", null)
-		if node != null and is_instance_valid(node):
+		var raw_node = info.get("node", null)
+		if raw_node != null and is_instance_valid(raw_node):
+			var node: Node2D = raw_node as Node2D
 			node.position = info["base_pos"]
 			node.rotation = float(info["base_rot"])
 			node.scale = info["base_scale"]

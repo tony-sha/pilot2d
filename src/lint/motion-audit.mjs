@@ -205,42 +205,54 @@ function computeCoreRoi(box, imgW, imgH, coreW, coreH) {
   return { x0: clampedX0, y0: clampedY0, w: effW, h: effH };
 }
 
-function estimateRowBgShift(imgA, imgB, boxA, boxB, coreA) {
-  // Sample exterior background pixels strictly outside BOTH boxA and boxB across the same Y-band
-  // as the core ROI (covers textured scrolling floors right behind leg/limb gaps!).
+function isInsideAnyBox(x, y, boxes, margin = 4) {
+  for (let i = 0; i < boxes.length; i += 1) {
+    const b = boxes[i];
+    if (x >= b.x - margin && x <= b.x + b.w + margin && y >= b.y - margin && y <= b.y + b.h + margin) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function estimateRowBgShift(imgA, imgB, boxA, boxB, coreA, allBoxesOnPair = []) {
+  // Sample exterior background pixels strictly outside ALL actor boxes on frames t and t+1
+  // across the core ROI Y-band (so sibling actors in the same Y-band never corrupt bg shift!).
   const w = Math.min(imgA.width, imgB.width);
   const h = Math.min(imgA.height, imgB.height);
-  const minX = Math.max(0, Math.floor(Math.min(boxA.x, boxB.x) - 6));
-  const maxX = Math.min(w - 1, Math.ceil(Math.max(boxA.x + boxA.w, boxB.x + boxB.w) + 6));
+  const exclusionBoxes = allBoxesOnPair.length > 0 ? allBoxesOnPair : [boxA, boxB];
   const y0 = coreA.y0;
   const y1 = Math.min(h, coreA.y0 + coreA.h);
   const samples = [];
   for (let y = y0; y < y1; y += 3) {
     for (let x = 4; x < w - 4; x += 6) {
-      if (x >= minX && x <= maxX) continue;
+      if (isInsideAnyBox(x, y, exclusionBoxes, 4)) continue;
       samples.push([x, y]);
     }
   }
   if (samples.length < 12) return null;
 
   const actorDx = Math.round(boxB.cx - boxA.cx);
+  const actorDy = Math.round(boxB.cy - boxA.cy);
   let bestDx = 0;
+  let bestDy = 0;
   let bestL1 = Infinity;
-  let actorShiftL1 = Infinity;
   const aData = imgA.data;
   const bData = imgB.data;
   const aW = imgA.width;
   const bW = imgB.width;
+  const bH = imgB.height;
 
-  const evalShift = (dx) => {
+  const evalShift = (dx, dy) => {
     let sum = 0;
     let count = 0;
     for (let i = 0; i < samples.length; i += 1) {
       const [x, y] = samples[i];
       const bx = x + dx;
-      if (bx < 0 || bx >= bW) continue;
+      const by = y + dy;
+      if (bx < 0 || bx >= bW || by < 0 || by >= bH) continue;
       const ai = (y * aW + x) * 4;
-      const bi = (y * bW + bx) * 4;
+      const bi = (by * bW + bx) * 4;
       sum += (
         Math.abs(aData[ai] - bData[bi]) +
         Math.abs(aData[ai + 1] - bData[bi + 1]) +
@@ -251,31 +263,54 @@ function estimateRowBgShift(imgA, imgB, boxA, boxB, coreA) {
     return count >= 8 ? sum / count : Infinity;
   };
 
-  actorShiftL1 = evalShift(actorDx);
+  const actorShiftL1 = evalShift(actorDx, actorDy);
+
+  // Coarse 1D horizontal pass (fast path for static & horizontal side-scrollers)
   for (let dx = -64; dx <= 64; dx += 2) {
-    const l1 = evalShift(dx);
+    const l1 = evalShift(dx, 0);
     if (l1 < bestL1) {
       bestL1 = l1;
       bestDx = dx;
+      bestDy = 0;
     }
   }
-  // Refine ±1px around best even shift
-  for (const dx of [bestDx - 1, bestDx + 1]) {
-    const l1 = evalShift(dx);
-    if (l1 < bestL1) {
-      bestL1 = l1;
-      bestDx = dx;
+  // If horizontal-only match is not crisp, check coarse 2D diagonal camera/background scroll
+  if (bestL1 > 6) {
+    for (let dy = -16; dy <= 16; dy += 4) {
+      if (dy === 0) continue;
+      for (let dx = -48; dx <= 48; dx += 4) {
+        const l1 = evalShift(dx, dy);
+        if (l1 < bestL1) {
+          bestL1 = l1;
+          bestDx = dx;
+          bestDy = dy;
+        }
+      }
+    }
+  }
+  // Refine ±2px in both axes around best coarse shift
+  const baseDx = bestDx;
+  const baseDy = bestDy;
+  for (let dy = baseDy - 2; dy <= baseDy + 2; dy += 1) {
+    for (let dx = baseDx - 2; dx <= baseDx + 2; dx += 1) {
+      if (dx === baseDx && dy === baseDy) continue;
+      const l1 = evalShift(dx, dy);
+      if (l1 < bestL1) {
+        bestL1 = l1;
+        bestDx = dx;
+        bestDy = dy;
+      }
     }
   }
 
   // Only enable background-gap masking when exterior shift is clearly distinct from actor shift
-  if (bestL1 <= 14 && Math.abs(bestDx - actorDx) >= 4 && bestL1 < actorShiftL1) {
-    return bestDx;
+  if (bestL1 <= 14 && Math.hypot(bestDx - actorDx, bestDy - actorDy) >= 4 && bestL1 < actorShiftL1) {
+    return { dx: bestDx, dy: bestDy };
   }
   return null;
 }
 
-function compareRegions(imgA, ax0, ay0, imgB, bx0, by0, w, h, shiftX, shiftY, bgShiftX = null) {
+function compareRegions(imgA, ax0, ay0, imgB, bx0, by0, w, h, shiftX, shiftY, bgShift = null) {
   let sumL1 = 0;
   let diffCount = 0;
   let total = 0;
@@ -292,7 +327,6 @@ function compareRegions(imgA, ax0, ay0, imgB, bx0, by0, w, h, shiftX, shiftY, bg
     if (ay < 0 || ay >= aH || by < 0 || by >= bH) continue;
     const aRow = ay * aW * 4;
     const bRow = by * bW * 4;
-    const bgRow = ay * bW * 4;
     for (let px = 0; px < w; px += 1) {
       const ax = ax0 + px;
       const bx = bx0 + px + shiftX;
@@ -304,10 +338,11 @@ function compareRegions(imgA, ax0, ay0, imgB, bx0, by0, w, h, shiftX, shiftY, bg
         Math.abs(aData[ai + 1] - bData[bi + 1]) +
         Math.abs(aData[ai + 2] - bData[bi + 2])
       ) / 3;
-      if (bgShiftX !== null && delta > RGB_DIFF_THRESHOLD) {
-        const bgX = ax + bgShiftX;
-        if (bgX >= 0 && bgX < bW) {
-          const bgi = bgRow + bgX * 4;
+      if (bgShift !== null && delta > RGB_DIFF_THRESHOLD) {
+        const bgX = ax + bgShift.dx;
+        const bgY = ay + bgShift.dy;
+        if (bgX >= 0 && bgX < bW && bgY >= 0 && bgY < bH) {
+          const bgi = (bgY * bW + bgX) * 4;
           const bgDelta = (
             Math.abs(aData[ai] - bData[bgi]) +
             Math.abs(aData[ai + 1] - bData[bgi + 1]) +
@@ -335,7 +370,7 @@ function compareRegions(imgA, ax0, ay0, imgB, bx0, by0, w, h, shiftX, shiftY, bg
   };
 }
 
-function analyzeFramePair(imgA, boxA, imgB, boxB) {
+function analyzeFramePair(imgA, boxA, imgB, boxB, allBoxesOnPair = []) {
   const stepDispPx = Math.hypot(boxB.cx - boxA.cx, boxB.cy - boxA.cy);
   const fullW = Math.max(4, Math.round(Math.min(boxA.w, boxB.w)));
   const fullH = Math.max(4, Math.round(Math.min(boxA.h, boxB.h)));
@@ -346,8 +381,8 @@ function analyzeFramePair(imgA, boxA, imgB, boxB) {
   const coreB = computeCoreRoi(boxB, imgB.width, imgB.height, coreW, coreH);
   const matchW = Math.min(coreA.w, coreB.w);
   const matchH = Math.min(coreA.h, coreB.h);
-  const bgShiftX = stepDispPx >= MOVING_PAIR_MIN_PX
-    ? estimateRowBgShift(imgA, imgB, boxA, boxB, coreA)
+  const bgShift = stepDispPx >= MOVING_PAIR_MIN_PX
+    ? estimateRowBgShift(imgA, imgB, boxA, boxB, coreA, allBoxesOnPair)
     : null;
 
   // ±2px local registration search minimizing mean L1 RGB error on inner core body ROI
@@ -355,7 +390,7 @@ function analyzeFramePair(imgA, boxA, imgB, boxB) {
   let best = { dx: 0, dy: 0, meanL1: Infinity, diffPct: 100 };
   for (let dy = -REGISTRATION_RADIUS_PX; dy <= REGISTRATION_RADIUS_PX; dy += 1) {
     for (let dx = -REGISTRATION_RADIUS_PX; dx <= REGISTRATION_RADIUS_PX; dx += 1) {
-      const res = compareRegions(imgA, coreA.x0, coreA.y0, imgB, coreB.x0, coreB.y0, matchW, matchH, dx, dy, bgShiftX);
+      const res = compareRegions(imgA, coreA.x0, coreA.y0, imgB, coreB.x0, coreB.y0, matchW, matchH, dx, dy, bgShift);
       if (res.pixels > 0 && res.meanL1 < best.meanL1) {
         best = { dx, dy, meanL1: res.meanL1, diffPct: res.diffPct };
       }
@@ -686,6 +721,26 @@ export function runMotionAudit({
   }
   const observations = parseActorBoxes(rawBoxes, frameFiles);
 
+  // Reject completely out-of-bounds or sub-4x4 overlap actor boxes cleanly (no 1x1 clamping)
+  const boxesByFrame = new Map();
+  for (let i = 0; i < observations.length; i += 1) {
+    const obs = observations[i];
+    const img = images[obs.frameIdx];
+    const ix0 = Math.max(0, obs.x);
+    const iy0 = Math.max(0, obs.y);
+    const ix1 = Math.min(img.width, obs.x + obs.w);
+    const iy1 = Math.min(img.height, obs.y + obs.h);
+    if (ix1 - ix0 < 4 || iy1 - iy0 < 4) {
+      throw new Pilot2DError(
+        `--actor-boxes[${i}] ("${obs.actor}" on frame ${obs.frameIdx}) overlaps frame by less than 4x4 px`,
+        2,
+        'INVALID_ACTOR_BOXES',
+      );
+    }
+    if (!boxesByFrame.has(obs.frameIdx)) boxesByFrame.set(obs.frameIdx, []);
+    boxesByFrame.get(obs.frameIdx).push(obs);
+  }
+
   // Group observations by actor in frame order
   const byActor = new Map();
   for (const obs of observations) {
@@ -705,7 +760,11 @@ export function runMotionAudit({
       const a = obsList[i];
       const b = obsList[i + 1];
       if (a.frameIdx === b.frameIdx) continue;
-      const pair = analyzeFramePair(images[a.frameIdx], a, images[b.frameIdx], b);
+      const allBoxesOnPair = [
+        ...(boxesByFrame.get(a.frameIdx) ?? []),
+        ...(boxesByFrame.get(b.frameIdx) ?? []),
+      ];
+      const pair = analyzeFramePair(images[a.frameIdx], a, images[b.frameIdx], b, allBoxesOnPair);
       cumulativeDisplacementPx += pair.stepDispPx;
       pairs.push(pair);
     }

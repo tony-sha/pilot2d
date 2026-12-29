@@ -87,11 +87,14 @@ func set_footstep_frames(anim_name: String, frame_indices: Array[int]) -> void:
 func update_locomotion(velocity: Vector2, delta: float) -> void:
 	if _sprite == null or not is_instance_valid(_sprite):
 		return
-	var _dt := clampf(delta, 0.0, 0.05) if is_finite(delta) else 0.0
-	var speed := velocity.length()
+	var _dt := clampf(delta, 0.0, 0.05) if (is_finite(delta) and delta > 0.0) else 0.0
+	var vx := velocity.x if is_finite(velocity.x) else 0.0
+	var vy := velocity.y if is_finite(velocity.y) else 0.0
+	var safe_vel := Vector2(vx, vy)
+	var speed := safe_vel.length()
 
-	if absf(velocity.x) > flip_deadzone_x:
-		_sprite.flip_h = velocity.x < 0.0
+	if absf(vx) > flip_deadzone_x:
+		_sprite.flip_h = vx < 0.0
 
 	var target_anim := _resolve_target_anim(speed)
 	if _sprite.sprite_frames != null and _sprite.sprite_frames.has_animation(target_anim):
