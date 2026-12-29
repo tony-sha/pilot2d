@@ -69,6 +69,15 @@ Run real Godot 4.8 gameplay replays without ever stealing OS focus, inspect high
 
 ---
 
+## What's New in `v0.2.0`
+
+- **`pilot2d anim sheet-ingest`** (frames & `--mode parts`): ingest `.png`/`.jpg`/`.jpeg`/`.webp` multi-frame strips or cutout puppet anatomy sheets with OKLab flood matting (`--clean-pockets`), height lock, bottom-center anchoring, Godot 4 `.tres`, preview & treadmill APNGs, and pivot-inferred `parts-manifest.json`.
+- **`pilot2d anim audit-motion`**: background-texture-immune `STATIC_SPRITE_SLIDE` detection using core ROI (`60%×65%`), `±2px` local registration, and strict dual background witness verification, emitting `motion-filmstrip.png`, `motion-showcase.apng`, and `motion-audit-report.json`.
+- **Godot 4 living performance rigs**: `locomotion_2d.gd`, `secondary_motion_2d.gd`, and `quadruped_rig_2d.gd` (with opt-in `shoulder_max_offset_x` pivot clamp for rounded cutout shoulders) auto-copied by `pilot2d init --template godot4-2d`.
+- **Deterministic `aesthetic audit` precedence & `pilot2d --version`**: strict `screenshots -> sprites -> props -> backgrounds` bucket deduplication and dynamic `0.2.0` version output.
+
+---
+
 ## 60-Second Quickstart (100% Original MIT Art)
 
 Requires **Node.js `>= 20.0.0`**. No runtime dependencies are installed.
@@ -176,7 +185,7 @@ Separate stage timings from `showcase-metrics.json` (total cold wall-clock `7.8 
 
 ## Documentation & Links
 
-- [`CHANGELOG.md`](CHANGELOG.md) — release history (`v0.1.0`)
+- [`CHANGELOG.md`](CHANGELOG.md) — release history (`v0.2.0`, `v0.1.0`)
 - [`examples/combat-motion-showcase/README.md`](examples/combat-motion-showcase/README.md) — reproducible MIT showcase
 - [`docs/2d-industrialization-sop.md`](docs/2d-industrialization-sop.md) — full stylized 2D industrialization SOP
 - [`docs/EXTERNAL-VALIDATION-CHECKLIST.md`](docs/EXTERNAL-VALIDATION-CHECKLIST.md) — unguided 5-developer validation protocol

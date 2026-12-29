@@ -188,6 +188,21 @@ function toPosixRel(rootDir, absPath) {
   return path.relative(rootDir, absPath).split(path.sep).join('/');
 }
 
+function normalizeSubdirPrefix(rawDir) {
+  if (!rawDir) return null;
+  let norm = String(rawDir).replaceAll('\\', '/').trim();
+  while (norm.startsWith('./')) norm = norm.slice(2);
+  norm = norm.replace(/^\/+|\/+$/g, '');
+  if (norm === '.') return '';
+  return norm || null;
+}
+
+function matchesSubdirPrefix(relPath, prefix) {
+  if (prefix === null || prefix === undefined) return false;
+  if (prefix === '') return true;
+  return relPath === prefix || relPath.startsWith(`${prefix}/`);
+}
+
 function assertSafeDirOrThrow(targetPath, label) {
   assertNoNullByte(targetPath, label);
   const resolved = path.resolve(targetPath);
@@ -716,13 +731,24 @@ export function runAestheticAudit({
   const imageExts = new Set(['.png']);
   const codeExts = new Set(['.tscn', '.gd', '.gdshader']);
 
-  const addUniqueJob = (seenSet, absPath, relPath, category) => {
-    const key = `${category}:${absPath}`;
-    if (seenSet.has(key)) return;
-    seenSet.add(key);
-    pngJobs.push({ absPath, relPath, category });
+  const addUniqueJob = (seenSet, absPath, relPath, category, extra = {}) => {
+    if (seenSet.has(absPath)) return;
+    seenSet.add(absPath);
+    pngJobs.push({ absPath, relPath, category, ...extra });
   };
   const seenJobs = new Set();
+
+  // Resolve optional screenshots directory upfront so project bucket deduplication
+  // strictly enforces priority: screenshots -> sprites -> props -> backgrounds.
+  let shotFiles = [];
+  const shotFileSet = new Set();
+  if (screenshotsDir) {
+    const safeShotDir = fs.realpathSync(assertSafeDirOrThrow(screenshotsDir, '--screenshots'));
+    shotFiles = walkContainedFiles(safeShotDir, safeShotDir, { exts: imageExts });
+    for (const sf of shotFiles) {
+      shotFileSet.add(sf);
+    }
+  }
 
   if (mode === 'project') {
     baseRoot = fs.realpathSync(assertSafeDirOrThrow(projectDir, '--project'));
@@ -738,17 +764,27 @@ export function runAestheticAudit({
       }
     }
 
-    const bgPrefix = backgroundsDir ? backgroundsDir.replace(/^\/+|\/+$/g, '').split(path.sep).join('/') : null;
-    const propsPrefix = propsDir ? propsDir.replace(/^\/+|\/+$/g, '').split(path.sep).join('/') : null;
-    const spritesPrefix = spritesDir ? spritesDir.replace(/^\/+|\/+$/g, '').split(path.sep).join('/') : null;
+    const bgPrefix = normalizeSubdirPrefix(backgroundsDir);
+    const propsPrefix = normalizeSubdirPrefix(propsDir);
+    const spritesPrefix = normalizeSubdirPrefix(spritesDir);
 
     // Resolve optional explicit subdirs safely
-    if (bgPrefix) resolveContainedPath(baseRoot, bgPrefix, { mustExist: false });
-    if (propsPrefix) resolveContainedPath(baseRoot, propsPrefix, { mustExist: false });
-    if (spritesPrefix) resolveContainedPath(baseRoot, spritesPrefix, { mustExist: false });
+    if (bgPrefix !== null && bgPrefix !== '') resolveContainedPath(baseRoot, bgPrefix, { mustExist: false });
+    if (propsPrefix !== null && propsPrefix !== '') resolveContainedPath(baseRoot, propsPrefix, { mustExist: false });
+    if (spritesPrefix !== null && spritesPrefix !== '') resolveContainedPath(baseRoot, spritesPrefix, { mustExist: false });
+
+    const hasExplicitBg = bgPrefix !== null;
+    const hasExplicitProps = propsPrefix !== null;
+    const hasExplicitSprites = spritesPrefix !== null;
 
     for (const pngFile of allPngs) {
       const rel = toPosixRel(baseRoot, pngFile);
+      // 1. screenshots (highest specificity — never stolen by sprites/props/backgrounds)
+      if (shotFileSet.has(pngFile)) {
+        addUniqueJob(seenJobs, pngFile, rel, 'screenshot');
+        continue;
+      }
+      // Normal maps are always audited for active light consumers
       if (NORMAL_MAP_NAME_RE.test(rel)) {
         normalMapsFound += 1;
         addUniqueJob(seenJobs, pngFile, rel, 'normal-map');
@@ -764,16 +800,20 @@ export function runAestheticAudit({
         }
         continue;
       }
-      if (
-        (bgPrefix && (rel === bgPrefix || rel.startsWith(`${bgPrefix}/`))) ||
-        (!bgPrefix && BG_HINT_RE.test(rel))
-      ) {
+      const inSprites = matchesSubdirPrefix(rel, spritesPrefix);
+      const inProps = matchesSubdirPrefix(rel, propsPrefix);
+      const inBg = matchesSubdirPrefix(rel, bgPrefix);
+
+      // 2. sprites (if overlapping with --props-dir, mark isProp so prop 1-bit AA check still runs)
+      if (inSprites) {
+        addUniqueJob(seenJobs, pngFile, rel, 'sprite', { isProp: inProps });
+      } else if (inProps) {
+        // 3. props (runs sprite/prop checks including AESTHETIC_1BIT_ALIASED_CLASH)
+        addUniqueJob(seenJobs, pngFile, rel, 'sprite', { isProp: true });
+      } else if (inBg || (!hasExplicitBg && BG_HINT_RE.test(rel))) {
+        // 4. backgrounds (lowest explicit specificity — never steals child sprite/prop dirs)
         addUniqueJob(seenJobs, pngFile, rel, 'background');
-      } else if (
-        (propsPrefix && (rel === propsPrefix || rel.startsWith(`${propsPrefix}/`))) ||
-        (spritesPrefix && (rel === spritesPrefix || rel.startsWith(`${spritesPrefix}/`))) ||
-        (!propsPrefix && !spritesPrefix)
-      ) {
+      } else if (!hasExplicitProps && !hasExplicitSprites) {
         addUniqueJob(seenJobs, pngFile, rel, 'sprite');
       }
     }
@@ -792,18 +832,25 @@ export function runAestheticAudit({
     }
     if (stat.isFile()) {
       baseRoot = path.dirname(resolved);
+      const realFile = fs.realpathSync(resolved);
       const rel = path.basename(resolved);
-      const cat = BG_HINT_RE.test(rel) ? 'background' : 'sprite';
-      addUniqueJob(seenJobs, resolved, rel, cat);
+      const cat = shotFileSet.has(realFile)
+        ? 'screenshot'
+        : (BG_HINT_RE.test(rel) ? 'background' : 'sprite');
+      addUniqueJob(seenJobs, realFile, rel, cat);
     } else if (stat.isDirectory()) {
       baseRoot = fs.realpathSync(resolved);
       const allPngs = walkContainedFiles(baseRoot, baseRoot, { exts: imageExts });
-      const bgPrefix = backgroundsDir ? backgroundsDir.replace(/^\/+|\/+$/g, '') : null;
-      if (bgPrefix) resolveContainedPath(baseRoot, bgPrefix, { mustExist: false });
+      const bgPrefix = normalizeSubdirPrefix(backgroundsDir);
+      if (bgPrefix !== null && bgPrefix !== '') resolveContainedPath(baseRoot, bgPrefix, { mustExist: false });
       for (const pngFile of allPngs) {
         const rel = toPosixRel(baseRoot, pngFile);
+        if (shotFileSet.has(pngFile)) {
+          addUniqueJob(seenJobs, pngFile, rel, 'screenshot');
+          continue;
+        }
         if (NORMAL_MAP_NAME_RE.test(rel)) continue;
-        const isBg = (bgPrefix && (rel === bgPrefix || rel.startsWith(`${bgPrefix}/`))) || BG_HINT_RE.test(rel);
+        const isBg = matchesSubdirPrefix(rel, bgPrefix) || (bgPrefix === null && BG_HINT_RE.test(rel));
         addUniqueJob(seenJobs, pngFile, rel, isBg ? 'background' : 'sprite');
       }
     } else {
@@ -811,14 +858,10 @@ export function runAestheticAudit({
     }
   }
 
-  // Optional screenshots directory check (AESTHETIC_TOP_VOID_RATIO)
-  if (screenshotsDir) {
-    const safeShotDir = assertSafeDirOrThrow(screenshotsDir, '--screenshots');
-    const shotFiles = walkContainedFiles(safeShotDir, safeShotDir, { exts: imageExts });
-    for (const sf of shotFiles) {
-      const rel = path.basename(sf);
-      addUniqueJob(seenJobs, sf, rel, 'screenshot');
-    }
+  // Add any remaining screenshot files from outside project/input root
+  for (const sf of shotFiles) {
+    const rel = path.basename(sf);
+    addUniqueJob(seenJobs, sf, rel, 'screenshot');
   }
 
   if (pngJobs.length > AESTHETIC_MAX_FILES) {

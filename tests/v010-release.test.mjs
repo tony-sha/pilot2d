@@ -116,7 +116,7 @@ test('R1: pilot2d asset prep CLI forwards --clean-pockets cleanly and defaults o
 test('R2: v0.1.0 package metadata, bilingual READMEs, CHANGELOG, LICENSE, and GitHub workflows are consistent', () => {
   const pkg = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8'));
   assert.equal(pkg.name, 'pilot2d');
-  assert.equal(pkg.version, '0.1.0');
+  assert.match(String(pkg.version), /^\d+\.\d+\.\d+$/);
   assert.equal(pkg.license, 'MIT');
   assert.equal(pkg.author, 'tony-sha');
   assert.deepEqual(pkg.dependencies, {});

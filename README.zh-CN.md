@@ -69,6 +69,15 @@ AI 重绘表情时常出现 2–5 px 头部漂移或衣物篡改，而全局色�
 
 ---
 
+## `v0.2.0` 新增能力
+
+- **`pilot2d anim sheet-ingest`**（帧序列与 `--mode parts` 部件切分）：支持 `.png`/`.jpg`/`.jpeg`/`.webp` 多帧动作表与剪纸骨骼部件表，集成 OKLab 泛洪抠图（`--clean-pockets`）、高度锁定、脚底锚定、Godot 4 `.tres`、棋盘格预览/跑步机 APNG 与自动锚点推断 `parts-manifest.json`。
+- **`pilot2d anim audit-motion`**：抗背景纹理干扰的 `STATIC_SPRITE_SLIDE` 静态滑步审计（`60%×65%` 内核 ROI、`±2px` 局部配准与严格双侧背景见证），输出 `motion-filmstrip.png`、`motion-showcase.apng` 与 `motion-audit-report.json`。
+- **Godot 4 活体表演手感库**：`locomotion_2d.gd`、`secondary_motion_2d.gd` 与 `quadruped_rig_2d.gd`（新增可选 `shoulder_max_offset_x` 肩关节水平偏移钳制，适配圆肩剪纸骨骼），由 `pilot2d init --template godot4-2d` 自动复制。
+- **确定性 `aesthetic audit` 分类优先级与 `pilot2d --version`**：严格按 `screenshots -> sprites -> props -> backgrounds` 去重归类，并动态输出版本号 `0.2.0`。
+
+---
+
 ## 60 秒快速上手（100% 原创 MIT 资产）
 
 仅需 **Node.js `>= 20.0.0`**，无需安装任何运行时依赖。
@@ -176,7 +185,7 @@ npx pilot2d vm down
 
 ## 相关文档
 
-- [`CHANGELOG.md`](CHANGELOG.md) — 发布日志（`v0.1.0`）
+- [`CHANGELOG.md`](CHANGELOG.md) — 发布日志（`v0.2.0`、`v0.1.0`）
 - [`examples/combat-motion-showcase/README.md`](examples/combat-motion-showcase/README.md) — 可复现 MIT 演示项目
 - [`docs/2d-industrialization-sop.md`](docs/2d-industrialization-sop.md) — 风格化 2D 工业化 SOP
 - [`docs/EXTERNAL-VALIDATION-CHECKLIST.md`](docs/EXTERNAL-VALIDATION-CHECKLIST.md) — 5 位开发者无引导验证清单

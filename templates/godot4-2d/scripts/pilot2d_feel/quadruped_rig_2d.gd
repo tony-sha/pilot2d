@@ -58,6 +58,9 @@ const GAIT_PRESETS: Dictionary = {
 @export var air_stretch: Vector2 = Vector2(0.86, 1.18)
 @export var land_squash: Vector2 = Vector2(1.22, 0.78)
 @export var landing_hold_time: float = 0.10
+## Optional max horizontal shoulder-pivot swing offset (px) relative to each limb's rest position.x.
+## Values < 0.0 (default) or non-finite (NAN/INF) disable clamping; 0.0 locks limbs to pure rotational pivots.
+@export var shoulder_max_offset_x: float = -1.0
 
 var _limbs: Dictionary = {}
 var _body: Node2D = null
@@ -239,6 +242,9 @@ func update_gait(velocity: Vector2, delta: float) -> Dictionary:
 			offset_x = lerpf(-stride_x * 0.5, stride_x * 0.5, u) * dir
 			lift = sin(PI * u) * step_height
 			rot = lerpf(hip_swing, -hip_swing, u) * dir
+
+		if not is_nan(shoulder_max_offset_x) and not is_inf(shoulder_max_offset_x) and shoulder_max_offset_x >= 0.0:
+			offset_x = clampf(offset_x, -shoulder_max_offset_x, shoulder_max_offset_x)
 
 		node.position = Vector2(base_pos.x + offset_x, base_pos.y - lift)
 		node.rotation = base_rot + rot

@@ -105,6 +105,7 @@ import { validateSshHost } from './asset/comfyui-remote.mjs';
 const HELP_TEXT = `pilot2d — Zero-dependency AI-agent-native 2D stylized game asset & verification CLI
 
 Usage:
+  pilot2d --version | -v
   pilot2d doctor [--host <sshHost>] [--remote-godot-bin <winPath>] [--busy-procs <csv>]
           [--allow-busy] [--dry-run] [--json]
   pilot2d setup <matting|godot> [--yes] [--dry-run] [--json]
@@ -278,6 +279,9 @@ function parseArgs(argv) {
     } else if (token === '-h') {
       flags.set('help', true);
       i += 1;
+    } else if (token === '-v' && positionals.length === 0) {
+      flags.set('version', true);
+      i += 1;
     } else {
       positionals.push(token);
       i += 1;
@@ -365,6 +369,16 @@ function loadAndValidate(kind, filePath) {
 export async function runCli(argv) {
   const { positionals, flags, multiFlags } = parseArgs(argv);
   const asJson = Boolean(flags.get('json'));
+
+  if (positionals.length === 0 && flags.get('version') === true && !flags.get('help')) {
+    const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+    if (asJson) {
+      process.stdout.write(JSON.stringify({ version: pkg.version }) + '\n');
+    } else {
+      process.stdout.write(`${pkg.version}\n`);
+    }
+    return 0;
+  }
 
   if (flags.get('help') || positionals.length === 0) {
     if (positionals.length === 0 && !flags.get('help')) {

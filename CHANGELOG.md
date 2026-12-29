@@ -4,6 +4,32 @@ All notable changes to `pilot2d` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-29
+
+Adds multi-frame sprite sheet ingestion (frames and cutout parts mode), background-immune motion-slide auditing, Godot 4 living performance rigs, opaque screenshot classification, deterministic `--project` aesthetic audit bucket precedence, and CLI `--version` reporting — still with zero runtime dependencies (`"dependencies": {}`).
+
+### Added
+
+- **Multi-Frame Sheet Ingest & Cutout Parts Mode (`pilot2d anim sheet-ingest`)**
+  - Supports `.png`, `.jpg`, `.jpeg`, and `.webp` inputs via pure-Node `decodePng` plus `ffmpeg` / macOS `sips` fallback (zero runtime deps).
+  - Frames mode slices `--grid <cols>x<rows>` sheets (`--slice-frames`, `--matte flood --clean-pockets`, `--trim-height-lock`, `--anchor bottom-center`), emitting `frames/`, horizontal strip, Godot 4 `.tres` + `-spriteframes.json`, checkerboard preview APNG, calibrated tick-ruler treadmill APNG, and schema-validated `sheet-ingest-report.json`.
+  - Cutout parts mode (`--mode parts --part-names <csv>`) trims anatomy parts independently with inferred shoulder/head/tail pivots, emitting `parts/`, `parts-contact-sheet.png`, `parts-manifest.json`, and `sheet-ingest-report.json`.
+- **Background-Immune Anti-Slide Motion Audit (`pilot2d anim audit-motion`)**
+  - Detects frozen sliding actors (`STATIC_SPRITE_SLIDE`) over scrolling/textured floors using an inner `60% x 65%` core ROI, `±2px` local L1 registration search, exact `1px`-step 1D/2D background shift search with horizon-row splitting, and strict dual background witness verification (`isBgA && isBgB`), emitting `motion-filmstrip.png`, `motion-showcase.apng`, and schema-validated `motion-audit-report.json`.
+- **Godot 4 Living Performance Runtime (`templates/godot4-2d/scripts/pilot2d_feel/`)**
+  - Added `locomotion_2d.gd` (`Pilot2DLocomotion2D`), `secondary_motion_2d.gd` (`Pilot2DSecondaryMotion2D`), and `quadruped_rig_2d.gd` (`Pilot2DQuadrupedRig`) with velocity-driven gaits, traveling S-wave tail/ear motion, 2.5D parabolic jumps with height-decoupled shadows, freed-node safety, and `NaN`/`INF` velocity guards.
+  - Added opt-in `@export var shoulder_max_offset_x: float = -1.0` on `Pilot2DQuadrupedRig` to clamp limb horizontal swing offsets relative to rest `position.x` (`< 0.0` or non-finite disables clamping; `0.0` locks limbs to pure rotational shoulder pivots while preserving vertical lift and rotation).
+- **CLI Version Reporting (`pilot2d --version` / `-v`)**
+  - Prints the package version dynamically from `package.json` (`0.2.0`; supports `--json`) without affecting `pilot2d export --version <x.y.z>`.
+
+### Fixed
+
+- **Deterministic `--project` Bucket Precedence (`pilot2d aesthetic audit`)**
+  - Scans and deduplicates project assets by resolved path in strict priority order: `screenshots` -> `sprites` -> `props` -> `backgrounds`. Higher-specificity directories are never stolen by ancestor `--backgrounds-dir` or default background hints.
+  - Overlapping or identical `--sprites-dir` and `--props-dir` directories classify as `sprite` (`backgroundsChecked === 0`) while continuing to run `AESTHETIC_1BIT_ALIASED_CLASH` and `AESTHETIC_STICKER_HALO` checks.
+- **Opaque Viewport Screenshot Auto-Classification (`pilot2d aesthetic audit --input`)**
+  - Fully opaque PNGs `>= 640x360` (or explicit `--as-screenshots`) classify as `screenshot` for `AESTHETIC_TOP_VOID_RATIO`, while smaller opaque tiles remain `sprite`.
+
 ## [0.1.0] - 2026-12-29
 
 Initial public open-source release of `pilot2d` — a zero-runtime-dependency (`"dependencies": {}`) Node.js (`>=20`, ESM) CLI for AI-agent-native 2D stylized game asset pipelines, anti-ugly visual QA, deterministic Godot 4 verification, and cross-platform export.
