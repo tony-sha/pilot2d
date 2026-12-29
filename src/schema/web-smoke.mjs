@@ -1,5 +1,11 @@
 import { containsHostPath } from './export.mjs';
 import {
+  INITIAL_BASELINE_NAME,
+  MAX_ACTION_STEPS,
+  SCREENSHOT_NAME_RE,
+  validateActionRoi,
+} from './web-smoke-actions.mjs';
+import {
   checkNoPollution,
   checkNumberRange,
   checkUnknownKeys,
@@ -43,9 +49,34 @@ const REPORT_TOP_KEYS = new Set([
   'webglErrors',
   'httpErrors',
   'warnings',
+  'actions',
 ]);
 
 const HTTP_ERROR_KEYS = new Set(['urlPath', 'status', 'reason']);
+const ACTIONS_KEYS = new Set([
+  'scriptName',
+  'stepsTotal',
+  'stepsExecuted',
+  'durationMs',
+  'screenshots',
+  'assertions',
+  'passed',
+  'errorCode',
+]);
+const ACTION_SCREENSHOT_KEYS = new Set(['name', 'file', 'width', 'height', 'bytes']);
+const ACTION_ASSERTION_KEYS = new Set([
+  'stepIndex',
+  'type',
+  'from',
+  'to',
+  'diffRatio',
+  'minDiffRatio',
+  'maxDiffRatio',
+  'roi',
+  'passed',
+  'code',
+]);
+const ACTION_ASSERTION_TYPES = new Set(['screenshot', 'assertDiff']);
 
 function checkStringArray(arr, pointer, c) {
   if (!Array.isArray(arr)) {
@@ -92,6 +123,116 @@ function checkHttpErrors(arr, pointer, c) {
       c.add(joinPointer(ePtr, 'reason'), 'Expected string without host absolute path');
     }
   });
+}
+
+function checkActionsSummary(actions, pointer, c) {
+  if (!isPlainObject(actions)) {
+    c.add(pointer, 'Expected an actions summary object');
+    return;
+  }
+  checkUnknownKeys(actions, ACTIONS_KEYS, pointer, c);
+  if (
+    !isNonEmptyString(actions.scriptName) ||
+    actions.scriptName.includes('/') ||
+    actions.scriptName.includes('\\') ||
+    CONTROL_CHAR_RE.test(actions.scriptName) ||
+    containsHostPath(actions.scriptName)
+  ) {
+    c.add(joinPointer(pointer, 'scriptName'), 'Expected a safe single-segment basename without host paths');
+  }
+  checkNumberRange(actions.stepsTotal, joinPointer(pointer, 'stepsTotal'), c, { min: 0, max: MAX_ACTION_STEPS, integer: true });
+  checkNumberRange(actions.stepsExecuted, joinPointer(pointer, 'stepsExecuted'), c, { min: 0, max: MAX_ACTION_STEPS, integer: true });
+  checkNumberRange(actions.durationMs, joinPointer(pointer, 'durationMs'), c, { min: 0 });
+  if (typeof actions.passed !== 'boolean') {
+    c.add(joinPointer(pointer, 'passed'), 'Expected boolean');
+  }
+  if (actions.errorCode !== undefined && actions.errorCode !== null) {
+    if (!isNonEmptyString(actions.errorCode) || containsHostPath(actions.errorCode)) {
+      c.add(joinPointer(pointer, 'errorCode'), 'Expected non-empty string or null without host paths');
+    }
+  }
+
+  const shotsPtr = joinPointer(pointer, 'screenshots');
+  if (!Array.isArray(actions.screenshots)) {
+    c.add(shotsPtr, 'Expected an array of screenshot entries');
+  } else {
+    if (actions.screenshots.length > MAX_ACTION_STEPS) {
+      c.add(shotsPtr, `Too many screenshot entries (max ${MAX_ACTION_STEPS})`);
+    }
+    actions.screenshots.forEach((shot, idx) => {
+      const sPtr = joinPointer(shotsPtr, idx);
+      if (!isPlainObject(shot)) {
+        c.add(sPtr, 'Expected a screenshot entry object');
+        return;
+      }
+      checkUnknownKeys(shot, ACTION_SCREENSHOT_KEYS, sPtr, c);
+      if (typeof shot.name !== 'string' || !SCREENSHOT_NAME_RE.test(shot.name) || shot.name.includes('..') || containsHostPath(shot.name)) {
+        c.add(joinPointer(sPtr, 'name'), 'Expected a safe screenshot name');
+      }
+      if (!isSafeRelativePath(shot.file) || containsHostPath(shot.file)) {
+        c.add(joinPointer(sPtr, 'file'), 'Expected a safe relative path without host prefix');
+      }
+      checkNumberRange(shot.width, joinPointer(sPtr, 'width'), c, { min: 0, integer: true });
+      checkNumberRange(shot.height, joinPointer(sPtr, 'height'), c, { min: 0, integer: true });
+      checkNumberRange(shot.bytes, joinPointer(sPtr, 'bytes'), c, { min: 0, integer: true });
+    });
+  }
+
+  const assertsPtr = joinPointer(pointer, 'assertions');
+  if (!Array.isArray(actions.assertions)) {
+    c.add(assertsPtr, 'Expected an array of assertion entries');
+  } else {
+    if (actions.assertions.length > MAX_ACTION_STEPS) {
+      c.add(assertsPtr, `Too many assertion entries (max ${MAX_ACTION_STEPS})`);
+    }
+    actions.assertions.forEach((entry, idx) => {
+      const aPtr = joinPointer(assertsPtr, idx);
+      if (!isPlainObject(entry)) {
+        c.add(aPtr, 'Expected an assertion entry object');
+        return;
+      }
+      checkUnknownKeys(entry, ACTION_ASSERTION_KEYS, aPtr, c);
+      checkNumberRange(entry.stepIndex, joinPointer(aPtr, 'stepIndex'), c, { min: 0, max: MAX_ACTION_STEPS - 1, integer: true });
+      if (!ACTION_ASSERTION_TYPES.has(entry.type)) {
+        c.add(joinPointer(aPtr, 'type'), 'Expected "screenshot" or "assertDiff"');
+      }
+      if (
+        typeof entry.from !== 'string' ||
+        (entry.from !== INITIAL_BASELINE_NAME && (!SCREENSHOT_NAME_RE.test(entry.from) || entry.from.includes('..'))) ||
+        containsHostPath(entry.from)
+      ) {
+        c.add(joinPointer(aPtr, 'from'), 'Expected valid baseline or screenshot name without host paths');
+      }
+      if (
+        typeof entry.to !== 'string' ||
+        !SCREENSHOT_NAME_RE.test(entry.to) ||
+        entry.to.includes('..') ||
+        containsHostPath(entry.to)
+      ) {
+        c.add(joinPointer(aPtr, 'to'), 'Expected valid screenshot name without host paths');
+      }
+      if (entry.diffRatio !== null && entry.diffRatio !== undefined) {
+        checkNumberRange(entry.diffRatio, joinPointer(aPtr, 'diffRatio'), c, { min: 0, max: 1 });
+      }
+      if (entry.minDiffRatio !== undefined && entry.minDiffRatio !== null) {
+        checkNumberRange(entry.minDiffRatio, joinPointer(aPtr, 'minDiffRatio'), c, { min: 0, max: 1 });
+      }
+      if (entry.maxDiffRatio !== undefined && entry.maxDiffRatio !== null) {
+        checkNumberRange(entry.maxDiffRatio, joinPointer(aPtr, 'maxDiffRatio'), c, { min: 0, max: 1 });
+      }
+      if (entry.roi !== undefined && entry.roi !== null) {
+        validateActionRoi(entry.roi, joinPointer(aPtr, 'roi'), c);
+      }
+      if (typeof entry.passed !== 'boolean') {
+        c.add(joinPointer(aPtr, 'passed'), 'Expected boolean');
+      }
+      if (entry.code !== undefined && entry.code !== null) {
+        if (!isNonEmptyString(entry.code) || containsHostPath(entry.code)) {
+          c.add(joinPointer(aPtr, 'code'), 'Expected non-empty string or null without host paths');
+        }
+      }
+    });
+  }
 }
 
 /**
@@ -183,6 +324,9 @@ export function validateWebSmokeReport(data) {
 
   if (data.warnings !== undefined) {
     checkStringArray(data.warnings, '/warnings', c);
+  }
+  if (data.actions !== undefined) {
+    checkActionsSummary(data.actions, '/actions', c);
   }
 
   return c.result();

@@ -136,6 +136,22 @@ export {
 } from './schema/web-smoke.mjs';
 
 export {
+  WEB_SMOKE_ACTIONS_SCHEMA_URI,
+  ALLOWED_ACTION_TYPES,
+  ALLOWED_COORD_MODES,
+  ALLOWED_MOUSE_BUTTONS,
+  ALLOWED_CLICK_TARGETS,
+  SCREENSHOT_NAME_RE,
+  INITIAL_BASELINE_NAME,
+  DEFAULT_WAIT_AFTER_ACTION_MS,
+  DEFAULT_MAX_TOTAL_ACTION_MS,
+  MAX_ACTION_STEPS,
+  MAX_PIXEL_COORD,
+  validateActionRoi,
+  validateWebSmokeActions,
+} from './schema/web-smoke-actions.mjs';
+
+export {
   DEFAULT_TEMPLATES_VERSION,
   DEFAULT_TEMPLATES_URL,
   ALLOWLISTED_TEMPLATES_HOSTS,
@@ -192,6 +208,10 @@ export {
   SMOKE_SCREENSHOT_FILE,
   SMOKE_REPORT_FILE,
   SANDBOX_HOST_ROUTE,
+  assertSafeActionsFilePath,
+  mapActionKeyToCdp,
+  resolveClickCoordinates,
+  computePngDiffRatio,
   findChromeBinary,
   probeChromeSummary,
   analyzeFrameLuminance,

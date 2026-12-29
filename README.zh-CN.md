@@ -156,7 +156,7 @@ npx pilot2d vm down
 | `pilot2d verify --project <dir> --script <replay> --gate <gate>` | 确定性实机验证：支持 `--backend linux-vm`、`--host <sshHost>`、`--preflight-only` 或显式 `--allow-local-gui`；支持 `--debug-overlay`、`--debug-collisions`、`--no-de-ai`、`--strict-fps`、`--video`。 |
 | `pilot2d templates <status\|install>` | 探测或防 zip-slip 安全安装官方 Godot 4.8 导出模板。 |
 | `pilot2d export --project <dir> --targets <csv\|all>` | 无头原生打包导出：`web`（含 `--web-theme`、`--single-html`、`--web-max-gzip-mb`）、`macos`、`windows`、`ios`、`android`。 |
-| `pilot2d web smoke (--dir <dir> \| --file <single.html>) --out <dir>` | 零抢焦点无头 Chrome CDP WebGL2 冒烟测试（`--sandbox-iframe`、`--coop-coep`、`--timeout-ms`）。 |
+| `pilot2d web smoke (--dir <dir> \| --file <single.html>) --out <dir>` | 零抢焦点静音无头 Chrome CDP WebGL2 冒烟测试与 POSIX 进程组防孤儿回收（`--actions <steps.json>`、`--action-timeout-ms`、`--sandbox-iframe`、`--coop-coep`、`--timeout-ms`）。 |
 | `pilot2d perf (--dir <dir> \| --file <single.html>)` | 无头 Chrome CDP WebGL2 帧率、p99 帧耗时、堆斜率与自定义指标预算门禁。 |
 | `pilot2d evaluate <telemetry.json> --gate <gate.json>` | 根据门禁、美术圣经与回放契约评估遥测与截图。 |
 | `pilot2d compose <telemetry.json> --frames-dir <dir> --out-dir <dir>` | 生成 `contact-sheet.svg`、`contact-sheet.png`、CSP 锁定 `report.html` 与可选 `replay.mp4`。 |

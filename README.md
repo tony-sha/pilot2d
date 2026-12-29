@@ -156,7 +156,7 @@ Separate stage timings from `showcase-metrics.json` (total cold wall-clock `7.8 
 | `pilot2d verify --project <dir> --script <replay> --gate <gate>` | Deterministic verification via `--backend linux-vm`, `--host <sshHost>`, `--preflight-only`, or explicit `--allow-local-gui`. Supports `--debug-overlay`, `--debug-collisions`, `--no-de-ai`, `--strict-fps`, `--video`. |
 | `pilot2d templates <status\|install>` | Inspect or zip-slip-safely install official Godot 4.8 export templates. |
 | `pilot2d export --project <dir> --targets <csv\|all>` | Headless native export for `web` (`--web-theme`, `--single-html`, `--web-max-gzip-mb`), `macos`, `windows`, `ios`, and `android`. |
-| `pilot2d web smoke (--dir <dir> \| --file <single.html>) --out <dir>` | Zero-focus-steal headless Chrome CDP WebGL2 smoke test (`--sandbox-iframe`, `--coop-coep`, `--timeout-ms`). |
+| `pilot2d web smoke (--dir <dir> \| --file <single.html>) --out <dir>` | Zero-focus-steal muted headless Chrome CDP WebGL2 smoke test with POSIX process-group cleanup (`--actions <steps.json>`, `--action-timeout-ms`, `--sandbox-iframe`, `--coop-coep`, `--timeout-ms`). |
 | `pilot2d perf (--dir <dir> \| --file <single.html>)` | Headless Chrome CDP WebGL2 FPS, p99 frame time, heap-slope, and custom metric budget gate. |
 | `pilot2d evaluate <telemetry.json> --gate <gate.json>` | Evaluate telemetry and frames against gate, art-bible, and replay contracts. |
 | `pilot2d compose <telemetry.json> --frames-dir <dir> --out-dir <dir>` | Compose `contact-sheet.svg`, `contact-sheet.png`, CSP-locked `report.html`, and optional `replay.mp4`. |

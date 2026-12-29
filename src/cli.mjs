@@ -40,6 +40,7 @@ import { runAestheticAudit } from './lint/aesthetic-audit.mjs';
 import { runLevelLint } from './lint/level-lint.mjs';
 import { validateExportReport } from './schema/export.mjs';
 import { validateWebSmokeReport } from './schema/web-smoke.mjs';
+import { validateWebSmokeActions } from './schema/web-smoke-actions.mjs';
 import { validateShaderAuditReport } from './schema/shader-audit.mjs';
 import { validateAudioVerifyReport } from './schema/audio-verify.mjs';
 import { validateSimFuzzReport } from './schema/sim-fuzz.mjs';
@@ -109,7 +110,7 @@ Usage:
   pilot2d doctor [--host <sshHost>] [--remote-godot-bin <winPath>] [--busy-procs <csv>]
           [--allow-busy] [--dry-run] [--json]
   pilot2d setup <matting|godot> [--yes] [--dry-run] [--json]
-  pilot2d validate <art-bible|replay|gate|telemetry|art-gen-spec|art-gen-report|export-report|web-smoke-report|web-perf-report|de-ai-rules|de-ai-report|font-subset-report|anim-report|anim-rig|anim-rig-report|anim-frame-data|sheet-ingest-report|motion-audit-report|level-collision|level-lint-report|shader-audit-report|audio-verify-report|sim-fuzz-report|portrait-lock-report|aesthetic-audit-report> <file> [--json]
+  pilot2d validate <art-bible|replay|gate|telemetry|art-gen-spec|art-gen-report|export-report|web-smoke-report|web-smoke-actions|web-perf-report|de-ai-rules|de-ai-report|font-subset-report|anim-report|anim-rig|anim-rig-report|anim-frame-data|sheet-ingest-report|motion-audit-report|level-collision|level-lint-report|shader-audit-report|audio-verify-report|sim-fuzz-report|portrait-lock-report|aesthetic-audit-report> <file> [--json]
   pilot2d lint de-ai --project <dir> [--rules <file>] [--json]
   pilot2d aesthetic audit (--project <dir> | --input <file-or-dir>) [--screenshots <dir>]
           [--props-dir <rel>] [--backgrounds-dir <rel>] [--sprites-dir <rel>] [--out <outDir>]
@@ -150,7 +151,8 @@ Usage:
           [--android-key-alias <alias>] [--include-filter <globCsv>] [--exclude-filter <globCsv>]
           [--java-home <dir>] [--android-sdk <dir>] [--godot-bin <path>] [--dry-run] [--json]
   pilot2d web smoke <--dir <webExportDir> | --file <single.html>> --out <dir> [--timeout-ms 30000]
-          [--settle-ms 1500] [--coop-coep] [--sandbox-iframe] [--chrome-bin <path>] [--dry-run] [--json]
+          [--settle-ms 1500] [--actions <steps.json>] [--action-timeout-ms <ms>]
+          [--coop-coep] [--sandbox-iframe] [--chrome-bin <path>] [--dry-run] [--json]
   pilot2d asset gen --spec <file> [--out <dir>] [--backend mock|comfyui-local|comfyui-remote]
           [--endpoint <url>] [--host <sshHost>] [--port 8188] [--comfy-dir <winPath>]
           [--busy-procs <csv>] [--seed <n>] [--candidates 1..4] [--select 0..3]
@@ -454,7 +456,7 @@ export async function runCli(argv) {
     if (cmd === 'validate') {
       if (!sub || !arg3) {
         throw new Pilot2DError(
-          'Usage: pilot2d validate <art-bible|replay|gate|telemetry|art-gen-spec|art-gen-report|export-report|web-smoke-report|web-perf-report|de-ai-rules|de-ai-report|font-subset-report|anim-report|level-collision|level-lint-report|shader-audit-report|audio-verify-report|sim-fuzz-report> <file> [--json]',
+          'Usage: pilot2d validate <art-bible|replay|gate|telemetry|art-gen-spec|art-gen-report|export-report|web-smoke-report|web-smoke-actions|web-perf-report|de-ai-rules|de-ai-report|font-subset-report|anim-report|level-collision|level-lint-report|shader-audit-report|audio-verify-report|sim-fuzz-report> <file> [--json]',
           2,
           'USAGE_ERROR',
         );
@@ -469,6 +471,7 @@ export async function runCli(argv) {
         'art-gen-report': validateArtGenReport,
         'export-report': validateExportReport,
         'web-smoke-report': validateWebSmokeReport,
+        'web-smoke-actions': validateWebSmokeActions,
         'web-perf-report': validateWebPerfReport,
         'de-ai-rules': validateDeAiRules,
         'de-ai-report': validateDeAiReport,
@@ -1546,6 +1549,15 @@ export async function runCli(argv) {
       const coopCoep = Boolean(flags.get('coop-coep'));
       const sandboxIframe = Boolean(flags.get('sandbox-iframe'));
       const chromeBin = flags.has('chrome-bin') ? requireFlag(flags, 'chrome-bin') : null;
+      const actionsFile = flags.has('actions') ? requireFlag(flags, 'actions') : null;
+      let actionTimeoutMs;
+      if (flags.has('action-timeout-ms')) {
+        const raw = String(requireFlag(flags, 'action-timeout-ms')).trim();
+        if (!/^\d+$/.test(raw)) {
+          throw new Pilot2DError('--action-timeout-ms must be an integer in [500, 120000]', 2, 'USAGE_ERROR');
+        }
+        actionTimeoutMs = Number.parseInt(raw, 10);
+      }
 
       const res = await runWebSmoke({
         webDir,
@@ -1556,14 +1568,20 @@ export async function runCli(argv) {
         coopCoep,
         sandboxIframe,
         chromeBin,
+        actionsFile,
+        ...(actionTimeoutMs !== undefined ? { actionTimeoutMs } : {}),
         dryRun,
       });
 
       emit(res, asJson, (r) => {
         if (r.dryRun) {
-          return `DRY-RUN web smoke (${r.mode}, ${r.targetDirName}): chrome=${r.chromeFound ? r.chromeVersion : 'missing'} coopCoep=${r.coopCoep} sandboxIframe=${Boolean(r.sandboxIframe)}`;
+          const actTag = r.actionsFileName ? ` actions=${r.actionsFileName}(${r.plannedActionSteps})` : '';
+          return `DRY-RUN web smoke (${r.mode}, ${r.targetDirName}): chrome=${r.chromeFound ? r.chromeVersion : 'missing'} coopCoep=${r.coopCoep} sandboxIframe=${Boolean(r.sandboxIframe)}${actTag}`;
         }
-        return `${r.ok ? 'PASS' : 'FAIL'} web smoke (${r.mode}${r.sandboxIframe ? '+sandbox-iframe' : ''}, ${r.targetDirName}): boot=${r.bootMs}ms canvas=${r.canvasFound} draw=${r.webglDrawCalls} overlayHidden=${r.loadingOverlayHidden} nonBlank=${r.nonBlank} errors=(console:${r.consoleErrors.length},page:${r.pageErrors.length},webgl:${r.webglErrors.length},http:${r.httpErrors.length})`;
+        const actTag = r.actions
+          ? ` actions=${r.actions.stepsExecuted}/${r.actions.stepsTotal}(${r.actions.passed ? 'PASS' : 'FAIL'})`
+          : '';
+        return `${r.ok ? 'PASS' : 'FAIL'} web smoke (${r.mode}${r.sandboxIframe ? '+sandbox-iframe' : ''}, ${r.targetDirName}): boot=${r.bootMs}ms canvas=${r.canvasFound} draw=${r.webglDrawCalls} overlayHidden=${r.loadingOverlayHidden} nonBlank=${r.nonBlank}${actTag} errors=(console:${r.consoleErrors.length},page:${r.pageErrors.length},webgl:${r.webglErrors.length},http:${r.httpErrors.length})`;
       });
       return res.dryRun ? 0 : res.exitCode;
     }
