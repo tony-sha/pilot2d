@@ -1125,3 +1125,120 @@ test('P2-1 RW2: exact 1px 2D shift + horizon split catches diag-16-4, diag-20-8,
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+// =============================================================================
+// Rework #3 Regressions — Zero False Positives under Strict Dual Witness
+// =============================================================================
+
+function makeLegsOnlyActorSprite(poseIdx, w = 88, h = 112) {
+  const img = createImage(w, h, [0, 0, 0, 0]);
+  const cx = Math.round(w / 2);
+  const footY = h - 6;
+  const stride = Math.round(Math.sin((poseIdx / 6) * Math.PI * 2) * 16);
+  // ONLY thin legs move; torso, emblem, and head are 100% static!
+  fillRect(img, cx - 10 + stride, footY - 38, 10, 38, [44, 58, 96, 255]);
+  fillRect(img, cx + 2 - stride, footY - 38, 10, 38, [68, 92, 148, 255]);
+  fillRect(img, cx - 18, footY - 78, 36, 42, [202, 66, 62, 255]);
+  fillRect(img, cx - 10, footY - 68, 16, 18, [242, 200, 74, 255]);
+  fillRect(img, cx - 13, footY - 102, 26, 24, [238, 206, 178, 255]);
+  fillRect(img, cx - 13, footY - 102, 26, 8, [34, 40, 56, 255]);
+  return img;
+}
+
+test('RW3 FP-1: diag-neg-12-6 animated walker across fixed-Y horizon passes exit 0', () => {
+  const tmp = makeTempDir('pilot2d-p6-rw3-diagneg-');
+  try {
+    const framesDir = path.join(tmp, 'frames');
+    fs.mkdirSync(framesDir, { recursive: true });
+    const boxes = [];
+    for (let i = 0; i < 6; i += 1) {
+      const scene = drawHorizonDiagonalScene(440, 260, i * -12, i * 6, 132);
+      const actor = makeSolidActorSprite(i);
+      const ax = 48 + i * 28;
+      const ay = 78;
+      compositeActorOpaque(scene, actor, ax, ay);
+      fs.writeFileSync(path.join(framesDir, `f0${i}.png`), encodePng(scene));
+      boxes.push({ frame: i, actor: 'fp_diag_neg_walker', x: ax - 14, y: ay - 6, w: actor.width + 28, h: actor.height + 24 });
+    }
+    const boxesPath = path.join(tmp, 'boxes.json');
+    fs.writeFileSync(boxesPath, JSON.stringify({ boxes }));
+    const res = runCli([
+      'anim', 'audit-motion',
+      '--frames-dir', framesDir,
+      '--actor-boxes', boxesPath,
+      '--out', path.join(tmp, 'out'),
+      '--json',
+    ]);
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    const report = JSON.parse(res.stdout);
+    assert.equal(report.ok, true);
+    assert.equal(report.findings.length, 0);
+    assert.ok(report.actors[0].medianCoreDiffPct >= 10, `expected healthy diff, got ${report.actors[0].medianCoreDiffPct}`);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('RW3 FP-2 & FP-3: legs-only animated walker passes on both periodic adjacent same-Y-band and diag-neg-12-6 horizon', () => {
+  const tmp = makeTempDir('pilot2d-p6-rw3-legsonly-');
+  try {
+    // 1. Adjacent same-Y-band on periodic scrolling floor (two animated walkers -> exit 0, 0 findings!)
+    const adjDir = path.join(tmp, 'adj');
+    fs.mkdirSync(adjDir, { recursive: true });
+    const adjBoxes = [];
+    for (let i = 0; i < 6; i += 1) {
+      const scene = drawPeriodicFloorScene(560, 240, i * 20, 32);
+      const ay = 78;
+      const a1 = makeSolidActorSprite((i + 2) % 6);
+      const a2 = makeLegsOnlyActorSprite(i);
+      compositeActorOpaque(scene, a1, 40 + i * 24, ay);
+      compositeActorOpaque(scene, a2, 190 + i * 24, ay);
+      adjBoxes.push({ frame: i, actor: 'buddy_walk', x: 28 + i * 24, y: ay - 6, w: a1.width + 24, h: a1.height + 22 });
+      adjBoxes.push({ frame: i, actor: 'legs_only_walk', x: 178 + i * 24, y: ay - 6, w: a2.width + 24, h: a2.height + 22 });
+      fs.writeFileSync(path.join(adjDir, `f0${i}.png`), encodePng(scene));
+    }
+    const adjBoxesPath = path.join(tmp, 'adj-boxes.json');
+    fs.writeFileSync(adjBoxesPath, JSON.stringify({ boxes: adjBoxes }));
+    const adjRes = runCli([
+      'anim', 'audit-motion',
+      '--frames-dir', adjDir,
+      '--actor-boxes', adjBoxesPath,
+      '--out', path.join(tmp, 'out-adj'),
+      '--json',
+    ]);
+    assert.equal(adjRes.status, 0, adjRes.stdout + adjRes.stderr);
+    const adjReport = JSON.parse(adjRes.stdout);
+    assert.equal(adjReport.ok, true);
+    assert.equal(adjReport.findings.length, 0);
+    const byActor = new Map(adjReport.actors.map((a) => [a.actor, a]));
+    assert.ok(byActor.get('legs_only_walk').medianCoreDiffPct >= 10);
+
+    // 2. Legs-only animated walker on diag-neg-12-6 fixed-Y horizon -> exit 0
+    const diagDir = path.join(tmp, 'diag-legs');
+    fs.mkdirSync(diagDir, { recursive: true });
+    const diagBoxes = [];
+    for (let i = 0; i < 6; i += 1) {
+      const scene = drawHorizonDiagonalScene(440, 260, i * -12, i * 6, 132);
+      const a = makeLegsOnlyActorSprite(i);
+      compositeActorOpaque(scene, a, 48 + i * 28, 78);
+      diagBoxes.push({ frame: i, actor: 'legs_only_diag', x: 34 + i * 28, y: 72, w: a.width + 28, h: a.height + 24 });
+      fs.writeFileSync(path.join(diagDir, `f0${i}.png`), encodePng(scene));
+    }
+    const diagBoxesPath = path.join(tmp, 'diag-legs.json');
+    fs.writeFileSync(diagBoxesPath, JSON.stringify({ boxes: diagBoxes }));
+    const diagRes = runCli([
+      'anim', 'audit-motion',
+      '--frames-dir', diagDir,
+      '--actor-boxes', diagBoxesPath,
+      '--out', path.join(tmp, 'out-diag-legs'),
+      '--json',
+    ]);
+    assert.equal(diagRes.status, 0, diagRes.stdout + diagRes.stderr);
+    const diagReport = JSON.parse(diagRes.stdout);
+    assert.equal(diagReport.ok, true);
+    assert.equal(diagReport.findings.length, 0);
+    assert.ok(diagReport.actors[0].medianCoreDiffPct >= 10);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

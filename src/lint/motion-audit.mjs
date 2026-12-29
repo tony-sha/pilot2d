@@ -479,6 +479,91 @@ function shiftsForRow(profile, ay) {
   return profile.defaultShifts;
 }
 
+function isLikelyStaticForegroundInFrame(kIdx, kx, ky, allFrames, boxesByFrame) {
+  const kBoxes = boxesByFrame.get(kIdx) ?? [];
+  const kImg = allFrames[kIdx];
+  for (let i = 0; i < kBoxes.length; i += 1) {
+    const b = kBoxes[i];
+    if (kx < b.x || kx > b.x + b.w || ky < b.y || ky > b.y + b.h) continue;
+    // Find this same actor in an adjacent frame to test if (kx, ky) moves rigidly with actor
+    for (const adjIdx of [kIdx - 1, kIdx + 1]) {
+      if (adjIdx < 0 || adjIdx >= allFrames.length) continue;
+      const adjBoxes = boxesByFrame.get(adjIdx) ?? [];
+      const adjB = adjBoxes.find((cand) => cand.actor === b.actor);
+      if (!adjB) continue;
+      const dAx = Math.round(adjB.cx - b.cx);
+      const dAy = Math.round(adjB.cy - b.cy);
+      const ax = kx + dAx;
+      const ay = ky + dAy;
+      const adjImg = allFrames[adjIdx];
+      if (ax < 0 || ax >= adjImg.width || ay < 0 || ay >= adjImg.height) continue;
+      if (rgbMeanL1At(kImg.data, kImg.width, kx, ky, adjImg.data, adjImg.width, ax, ay) <= RGB_DIFF_THRESHOLD) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function hasTemporalBackgroundWitness(
+  srcData,
+  srcW,
+  srcX,
+  srcY,
+  srcFrameIdx,
+  s,
+  primaryImg,
+  primaryDt,
+  primaryBoxes,
+  hRows,
+  temporalCtx,
+) {
+  void hRows;
+  // Primary check: exact adjacent frame at primaryDt * s
+  const px = srcX + primaryDt * s.dx;
+  const py = srcY + primaryDt * s.dy;
+  const pInBounds = px >= 0 && px < primaryImg.width && py >= 0 && py < primaryImg.height;
+  const allFrames = temporalCtx?.allFrames;
+  const boxesByFrame = temporalCtx?.boxesByFrame;
+  const frameGap = temporalCtx?.frameGap ?? 1;
+  const primaryFrameIdx = srcFrameIdx + primaryDt * frameGap;
+
+  if (
+    pInBounds &&
+    rgbMeanL1At(srcData, srcW, srcX, srcY, primaryImg.data, primaryImg.width, px, py) <= RGB_DIFF_THRESHOLD
+  ) {
+    if (!isInsideAnyBox(px, py, primaryBoxes, 0)) {
+      return true;
+    }
+    if (allFrames && boxesByFrame && !isLikelyStaticForegroundInFrame(primaryFrameIdx, px, py, allFrames, boxesByFrame)) {
+      return true;
+    }
+  }
+
+  // Fallback: verify against OTHER frames in the sequence (strictly outside static foreground!)
+  if (!allFrames || !boxesByFrame) return false;
+  for (let dist = 1; dist < allFrames.length; dist += 1) {
+    for (const sign of [-1, 1]) {
+      const k = srcFrameIdx + sign * dist * frameGap;
+      if (k < 0 || k >= allFrames.length || k === srcFrameIdx) continue;
+      const steps = (k - srcFrameIdx) / frameGap;
+      const kx = Math.round(srcX + steps * s.dx);
+      const ky = Math.round(srcY + steps * s.dy);
+      const kImg = allFrames[k];
+      if (kx < 0 || kx >= kImg.width || ky < 0 || ky >= kImg.height) continue;
+      if (rgbMeanL1At(srcData, srcW, srcX, srcY, kImg.data, kImg.width, kx, ky) > RGB_DIFF_THRESHOLD) continue;
+      const kBoxes = boxesByFrame.get(k) ?? [];
+      if (!isInsideAnyBox(kx, ky, kBoxes, 0)) {
+        return true;
+      }
+      if (!isLikelyStaticForegroundInFrame(k, kx, ky, allFrames, boxesByFrame)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function matchesDualBackgroundWitness(
   aData,
   aW,
@@ -496,45 +581,34 @@ function matchesDualBackgroundWitness(
   boxesA,
   boxesB,
   bgProfile,
+  temporalCtx = null,
 ) {
   if (!shifts || shifts.length === 0) return false;
-  const hasHorizonStrips = Boolean(bgProfile && bgProfile.strips);
-  const stripIndexFor = (y) => {
-    if (!hasHorizonStrips) return -1;
-    for (let k = 0; k < bgProfile.strips.length; k += 1) {
-      const st = bgProfile.strips[k];
-      if (y >= st.y0 && y < st.y1) return k;
-    }
-    return -1;
-  };
-  const baseStrip = stripIndexFor(ay);
+  const hRows = bgProfile ? bgProfile.horizonRows : null;
+  const imgAObj = temporalCtx?.imgAObj ?? { data: aData, width: aW, height: aH };
+  const imgBObj = temporalCtx?.imgBObj ?? { data: bData, width: bW, height: bH };
+  const frameIdxA = temporalCtx?.frameIdxA ?? 0;
+  const frameIdxB = temporalCtx?.frameIdxB ?? 1;
 
   for (let i = 0; i < shifts.length; i += 1) {
     const s = shifts[i];
     if (Math.abs(s.dx - actorDx) + Math.abs(s.dy - actorDy) < 4) continue;
-    const fx = ax + s.dx;
-    const fy = ay + s.dy;
-    const rx = bx - s.dx;
-    const ry = by - s.dy;
 
-    const fInBounds = fx >= 0 && fx < bW && fy >= 0 && fy < bH;
-    const rInBounds = rx >= 0 && rx < aW && ry >= 0 && ry < aH;
-    const hRows = bgProfile ? bgProfile.horizonRows : null;
-    const fCrossedHorizon = (hasHorizonStrips && baseStrip >= 0 && stripIndexFor(fy) !== baseStrip)
-      || crossesAnyHorizonRow(ay, fy, hRows);
-    const rCrossedHorizon = (hasHorizonStrips && baseStrip >= 0 && stripIndexFor(ry) !== baseStrip)
-      || crossesAnyHorizonRow(by, ry, hRows);
-    const fOccl = !fInBounds || fCrossedHorizon || isInsideAnyBox(fx, fy, boxesB, 0);
-    const rOccl = !rInBounds || rCrossedHorizon || isInsideAnyBox(rx, ry, boxesA, 0);
+    // STRICT dual witness: BOTH A(ax, ay) AND B(bx, by) MUST independently match an
+    // unoccluded exterior background pixel at the verified shift s (ZERO one-sided relaxation!).
+    const isBgA = hasTemporalBackgroundWitness(
+      aData, aW, ax, ay, frameIdxA, s,
+      imgBObj, 1, boxesB,
+      hRows, temporalCtx,
+    );
+    if (!isBgA) continue;
 
-    const fOk = fInBounds && rgbMeanL1At(aData, aW, ax, ay, bData, bW, fx, fy) <= RGB_DIFF_THRESHOLD;
-    const rOk = rInBounds && rgbMeanL1At(bData, bW, bx, by, aData, aW, rx, ry) <= RGB_DIFF_THRESHOLD;
-
-    if (fOk && rOk) return true;
-    // When one witness is unobservable (actor box occlusion, frame border, or fixed-Y horizon clip),
-    // accept the matching exterior-verified witness even if generous actor boxes overlap each other.
-    if (fOk && rOccl) return true;
-    if (rOk && fOccl) return true;
+    const isBgB = hasTemporalBackgroundWitness(
+      bData, bW, bx, by, frameIdxB, s,
+      imgAObj, -1, boxesA,
+      hRows, temporalCtx,
+    );
+    if (isBgB) return true;
   }
   return false;
 }
@@ -555,6 +629,7 @@ function compareRegions(
   actorDy = 0,
   boxesA = [],
   boxesB = [],
+  temporalCtx = null,
 ) {
   let sumL1 = 0;
   let diffCount = 0;
@@ -579,7 +654,7 @@ function compareRegions(
       if (rowShifts && delta > RGB_DIFF_THRESHOLD) {
         if (matchesDualBackgroundWitness(
           aData, aW, aH, bData, bW, bH, ax, ay, bx, by,
-          rowShifts, actorDx, actorDy, boxesA, boxesB, bgProfile,
+          rowShifts, actorDx, actorDy, boxesA, boxesB, bgProfile, temporalCtx,
         )) {
           continue;
         }
@@ -600,7 +675,7 @@ function compareRegions(
   };
 }
 
-function analyzeFramePair(imgA, boxA, imgB, boxB, boxesA = [], boxesB = []) {
+function analyzeFramePair(imgA, boxA, imgB, boxB, boxesA = [], boxesB = [], temporalCtx = null) {
   const stepDispPx = Math.hypot(boxB.cx - boxA.cx, boxB.cy - boxA.cy);
   const fullW = Math.max(4, Math.round(Math.min(boxA.w, boxB.w)));
   const fullH = Math.max(4, Math.round(Math.min(boxA.h, boxB.h)));
@@ -624,7 +699,7 @@ function analyzeFramePair(imgA, boxA, imgB, boxB, boxesA = [], boxesB = []) {
   // while guarding against losing >15% of active pixels to shift-induced edge masking.
   const zeroRes = compareRegions(
     imgA, coreA.x0, coreA.y0, imgB, coreB.x0, coreB.y0, matchW, matchH,
-    0, 0, bgProfile, actorDx, actorDy, exclA, exclB,
+    0, 0, bgProfile, actorDx, actorDy, exclA, exclB, temporalCtx,
   );
   const minValidPixels = Math.floor(zeroRes.pixels * 0.85);
   let best = { dx: 0, dy: 0, meanL1: zeroRes.meanL1, diffPct: zeroRes.diffPct, pixels: zeroRes.pixels };
@@ -633,7 +708,7 @@ function analyzeFramePair(imgA, boxA, imgB, boxB, boxesA = [], boxesB = []) {
       if (dx === 0 && dy === 0) continue;
       const res = compareRegions(
         imgA, coreA.x0, coreA.y0, imgB, coreB.x0, coreB.y0, matchW, matchH,
-        dx, dy, bgProfile, actorDx, actorDy, exclA, exclB,
+        dx, dy, bgProfile, actorDx, actorDy, exclA, exclB, temporalCtx,
       );
       if (res.pixels <= 0 || res.pixels < minValidPixels) continue;
       const betterDiff = res.diffPct < best.diffPct - 1e-6;
@@ -1009,7 +1084,17 @@ export function runMotionAudit({
       if (a.frameIdx === b.frameIdx) continue;
       const boxesA = boxesByFrame.get(a.frameIdx) ?? [];
       const boxesB = boxesByFrame.get(b.frameIdx) ?? [];
-      const pair = analyzeFramePair(images[a.frameIdx], a, images[b.frameIdx], b, boxesA, boxesB);
+      const frameGap = b.frameIdx - a.frameIdx;
+      const temporalCtx = {
+        imgAObj: images[a.frameIdx],
+        imgBObj: images[b.frameIdx],
+        frameIdxA: a.frameIdx,
+        frameIdxB: b.frameIdx,
+        frameGap,
+        allFrames: images,
+        boxesByFrame,
+      };
+      const pair = analyzeFramePair(images[a.frameIdx], a, images[b.frameIdx], b, boxesA, boxesB, temporalCtx);
       cumulativeDisplacementPx += pair.stepDispPx;
       pairs.push(pair);
     }
