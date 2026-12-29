@@ -21,6 +21,7 @@ import {
   exportGodot4Project,
   inspectGodotPck,
   inspectZipEntriesSafe,
+  resolveExportTemplatesDir,
   runWebSmoke,
   snapshotUidFiles,
   startStaticWebServer,
@@ -36,6 +37,18 @@ const FAKE_MAC_PREFIX = '/' + 'Users';
 
 function runCli(args, env = process.env) {
   return spawnSync(process.execPath, [BIN, ...args], { encoding: 'utf8', env });
+}
+
+function hasLocalGodot() {
+  const candidates = (typeof process.env.PILOT2D_GODOT_BIN === 'string' && process.env.PILOT2D_GODOT_BIN.length > 0)
+    ? [process.env.PILOT2D_GODOT_BIN]
+    : ['/Applications/Godot.app/Contents/MacOS/Godot', '/opt/homebrew/bin/godot', 'godot'];
+  for (const c of candidates) {
+    if (c.startsWith('/') && !fs.existsSync(c)) continue;
+    const r = spawnSync(c, ['--version'], { shell: false, encoding: 'utf8', timeout: 5000 });
+    if (!r.error && r.status === 0) return true;
+  }
+  return false;
 }
 
 function makeTempDir(prefix = 'pilot2d-p3b-test-') {
@@ -520,17 +533,19 @@ test('B5: pilot2d_funnel.gd is zero-PII, verify-safe, lint-clean, and passes God
     assert.equal(lintRes.status, 0, lintRes.stdout + lintRes.stderr);
     assert.equal(JSON.parse(lintRes.stdout).findingsCount, 0);
 
-    const preflightRes = runCli([
-      'verify',
-      '--project', proj,
-      '--script', path.join(proj, 'pilot2d', 'demo-replay.json'),
-      '--gate', path.join(proj, 'pilot2d', 'demo-gate.json'),
-      '--preflight-only',
-      '--json',
-    ]);
-    assert.equal(preflightRes.status, 0, preflightRes.stdout + preflightRes.stderr);
-    const pfJson = JSON.parse(preflightRes.stdout);
-    assert.equal(pfJson.ok, true);
+    if (hasLocalGodot()) {
+      const preflightRes = runCli([
+        'verify',
+        '--project', proj,
+        '--script', path.join(proj, 'pilot2d', 'demo-replay.json'),
+        '--gate', path.join(proj, 'pilot2d', 'demo-gate.json'),
+        '--preflight-only',
+        '--json',
+      ]);
+      assert.equal(preflightRes.status, 0, preflightRes.stdout + preflightRes.stderr);
+      const pfJson = JSON.parse(preflightRes.stdout);
+      assert.equal(pfJson.ok, true);
+    }
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -1112,7 +1127,12 @@ test('P1-1 & P2-1..P2-4 regression: false-PASS prevention, zip sweep exclusion, 
   fs.writeFileSync(outsideFile, 'outside', 'utf8');
 
   // Fake export templates so exportGodot4Project runs without real Godot
-  const tplDir = path.join(fakeHome, 'Library', 'Application Support', 'Godot', 'export_templates', '4.8.stable');
+  const mockEnv = {
+    ...process.env,
+    PATH: process.env.PATH,
+    XDG_DATA_HOME: path.join(fakeHome, '.local', 'share'),
+  };
+  const tplDir = resolveExportTemplatesDir({ homeDir: fakeHome, env: mockEnv });
   fs.mkdirSync(tplDir, { recursive: true });
   for (const name of [
     'web_nothreads_debug.zip',
@@ -1163,7 +1183,7 @@ test('P1-1 & P2-1..P2-4 regression: false-PASS prevention, zip sweep exclusion, 
       singleHtml: true,
       godotBin: 'godot-mock',
       homeDir: fakeHome,
-      env: { ...process.env, PATH: process.env.PATH },
+      env: mockEnv,
       execFileImpl: makeMockExec(),
     });
     assert.equal(failRes.ok, false);
@@ -1190,7 +1210,7 @@ test('P1-1 & P2-1..P2-4 regression: false-PASS prevention, zip sweep exclusion, 
       singleHtml: true,
       godotBin: 'godot-mock',
       homeDir: fakeHome,
-      env: { ...process.env, PATH: process.env.PATH },
+      env: mockEnv,
       execFileImpl: makeMockExec(),
     });
     assert.equal(okRes.ok, true);

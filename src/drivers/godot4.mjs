@@ -65,10 +65,9 @@ export function locateGodotBinary(explicitBin = null) {
   const candidates = [];
   if (typeof explicitBin === 'string' && explicitBin.length > 0) {
     candidates.push(explicitBin);
+  } else if (typeof process.env.PILOT2D_GODOT_BIN === 'string' && process.env.PILOT2D_GODOT_BIN.length > 0) {
+    candidates.push(process.env.PILOT2D_GODOT_BIN);
   } else {
-    if (typeof process.env.PILOT2D_GODOT_BIN === 'string' && process.env.PILOT2D_GODOT_BIN.length > 0) {
-      candidates.push(process.env.PILOT2D_GODOT_BIN);
-    }
     candidates.push('/Applications/Godot.app/Contents/MacOS/Godot', '/opt/homebrew/bin/godot', 'godot');
   }
 

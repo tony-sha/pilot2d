@@ -25,6 +25,9 @@ jobs:
       - name: Verify zero runtime dependencies
         run: node -e "const pkg = JSON.parse(require('node:fs').readFileSync('package.json','utf8')); if (Object.keys(pkg.dependencies || {}).length !== 0) { console.error('Runtime dependencies must be empty'); process.exit(1); }"
 
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
       - name: Run offline test suite
         run: env -u PILOT2D_ALLOW_LOCAL_GUI npm test
 

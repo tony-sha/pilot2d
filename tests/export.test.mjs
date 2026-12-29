@@ -17,6 +17,7 @@ import {
   parseGodotTemplateVersion,
   probeExportToolchain,
   redactHomePath,
+  resolveExportTemplatesDir,
   resolveTemplatesDownloadUrl,
   validateAppId,
   validateAppVersion,
@@ -150,8 +151,8 @@ function makeMockProject(tmpDir) {
   return projDir;
 }
 
-function makeMockTemplates(homeDir) {
-  const dir = path.join(homeDir, 'Library', 'Application Support', 'Godot', 'export_templates', '4.8.stable');
+function makeMockTemplates(homeDir, env = {}) {
+  const dir = resolveExportTemplatesDir({ homeDir, env });
   fs.mkdirSync(dir, { recursive: true });
   for (const f of [
     'web_nothreads_release.zip',
@@ -427,7 +428,11 @@ test('mock-runner full 5-target export restores export_presets.cfg and keeps pas
     const originalPresets = '; original user presets\n';
     fs.writeFileSync(path.join(projDir, 'export_presets.cfg'), originalPresets, 'utf8');
 
-    makeMockTemplates(fakeHome);
+    const mockEnv = {
+      PATH: process.env.PATH || '',
+      XDG_DATA_HOME: path.join(fakeHome, '.local', 'share'),
+    };
+    makeMockTemplates(fakeHome, mockEnv);
     fs.mkdirSync(path.join(fakeJava, 'bin'), { recursive: true });
     fs.writeFileSync(path.join(fakeJava, 'bin', 'java'), '#!/bin/sh\n', 'utf8');
     fs.writeFileSync(path.join(fakeJava, 'bin', 'keytool'), '#!/bin/sh\n', 'utf8');
@@ -529,7 +534,7 @@ test('mock-runner full 5-target export restores export_presets.cfg and keeps pas
       androidSdk: fakeSdk,
       noIosSimBuild: true,
       homeDir: fakeHome,
-      env: { PATH: process.env.PATH || '' },
+      env: mockEnv,
       execFileImpl: mockExec,
     });
 
@@ -562,7 +567,11 @@ test('P0-1: secret passwords scrubbed in diagnostics, stripped from non-Android 
     const ksPath = path.join(tmp, 'release.keystore');
     fs.writeFileSync(ksPath, 'ks', 'utf8');
 
-    makeMockTemplates(fakeHome);
+    const mockEnv = {
+      PATH: process.env.PATH || '',
+      XDG_DATA_HOME: path.join(fakeHome, '.local', 'share'),
+    };
+    makeMockTemplates(fakeHome, mockEnv);
     fs.mkdirSync(path.join(fakeJava, 'bin'), { recursive: true });
     fs.writeFileSync(path.join(fakeJava, 'bin', 'java'), '#!/bin/sh\n', 'utf8');
     fs.writeFileSync(path.join(fakeJava, 'bin', 'keytool'), '#!/bin/sh\n', 'utf8');
@@ -614,7 +623,7 @@ test('P0-1: secret passwords scrubbed in diagnostics, stripped from non-Android 
       androidSdk: fakeSdk,
       homeDir: fakeHome,
       env: {
-        PATH: process.env.PATH || '',
+        ...mockEnv,
         PILOT2D_ANDROID_KEYSTORE_PASS: storePass,
         PILOT2D_ANDROID_KEY_PASS: keyPass,
       },
@@ -712,7 +721,11 @@ test('P1-2: temporary iOS icon uses unique name, preserves pre-existing .pilot2d
     const userIconPath = path.join(projDir, '.pilot2d-export-icon.png');
     fs.writeFileSync(userIconPath, 'USER_ICON_BYTES', 'utf8');
 
-    makeMockTemplates(fakeHome);
+    const mockEnv = {
+      PATH: process.env.PATH || '',
+      XDG_DATA_HOME: path.join(fakeHome, '.local', 'share'),
+    };
+    makeMockTemplates(fakeHome, mockEnv);
     const fakeGodot = path.join(tmp, 'godot');
     fs.writeFileSync(fakeGodot, '#!/bin/sh\n', 'utf8');
 
@@ -746,7 +759,7 @@ test('P1-2: temporary iOS icon uses unique name, preserves pre-existing .pilot2d
       godotBin: fakeGodot,
       noIosSimBuild: true,
       homeDir: fakeHome,
-      env: { PATH: process.env.PATH || '' },
+      env: mockEnv,
       execFileImpl: mockExec,
     });
 

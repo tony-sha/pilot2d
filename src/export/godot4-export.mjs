@@ -1290,7 +1290,11 @@ function createIsolatedGodotEnv({
   platform = process.platform,
 }) {
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pilot2d-godot-home-'));
-  const godotDataDir = resolveGodotDataDir({ homeDir: tmpHome, platform, env: baseEnv });
+  const isoEnv = {
+    ...baseEnv,
+    ...(platform === 'linux' ? { XDG_DATA_HOME: path.join(tmpHome, '.local', 'share') } : {}),
+  };
+  const godotDataDir = resolveGodotDataDir({ homeDir: tmpHome, platform, env: isoEnv });
   ensureDir(godotDataDir);
 
   // Reuse official export_templates via symlink (zero copying of 1.26 GB)
@@ -1312,9 +1316,8 @@ function createIsolatedGodotEnv({
   if (baseEnv.PATH) pathParts.push(baseEnv.PATH);
 
   const env = {
-    ...baseEnv,
+    ...isoEnv,
     HOME: tmpHome,
-    ...(platform === 'linux' ? { XDG_DATA_HOME: path.join(tmpHome, '.local', 'share') } : {}),
     ...(javaHome ? { JAVA_HOME: javaHome } : {}),
     ...(androidSdk ? { ANDROID_HOME: androidSdk, ANDROID_SDK_ROOT: androidSdk } : {}),
     PATH: pathParts.join(path.delimiter),

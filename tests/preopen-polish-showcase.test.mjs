@@ -190,6 +190,10 @@ test('G2: MIT combat motion showcase runs end-to-end offline with >= 3x drift re
     assert.ok(metrics.heroB.driftReductionRatio >= 3, `Hero B drift ratio=${metrics.heroB.driftReductionRatio}`);
     assert.equal(metrics.godotPreflight.ok, true);
     assert.equal(metrics.godotPreflight.localGuiGodotSpawned, false);
+    assert.ok(
+      metrics.godotPreflight.checkedScripts >= 1 || metrics.godotPreflight.skipped === true,
+      `expected checkedScripts >= 1 or skipped === true, got ${JSON.stringify(metrics.godotPreflight)}`,
+    );
     assert.equal(typeof metrics.timings.spriteGenMs, 'number');
     assert.equal(typeof metrics.timings.pilot2dBuildMs, 'number');
     assert.equal(typeof metrics.timings.godotPreflightMs, 'number');

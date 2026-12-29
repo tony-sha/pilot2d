@@ -414,6 +414,12 @@ test('V5: showcase runner emits valid APNG, vector SVG card, and supports --spri
     const metrics = runShowcase({ outDir: tmp, externalSpritesDir: extDir });
     assert.equal(metrics.heroA.animatedApngFile, 'before-after-animated.png');
     assert.equal(metrics.heroA.cardSvgFile, 'before-after-card.svg');
+    assert.equal(metrics.godotPreflight.ok, true);
+    assert.equal(metrics.godotPreflight.localGuiGodotSpawned, false);
+    assert.ok(
+      metrics.godotPreflight.checkedScripts >= 1 || metrics.godotPreflight.skipped === true,
+      `expected checkedScripts >= 1 or skipped === true, got ${JSON.stringify(metrics.godotPreflight)}`,
+    );
     // P2 fix: matteHaloPct should reflect real numeric haloPct from metrics[0]
     assert.equal(typeof metrics.mattePrep.haloPct, 'number');
 
@@ -473,7 +479,13 @@ test('Rework #1 P1-1 & P1-2: --sprites-dir wipes external clip subdirs cleanly a
       fs.writeFileSync(path.join(extDir, 'run', `my_run_${i}.png`), encodePng(makeAaFrame(0)));
     }
 
-    runShowcase({ outDir: tmp, externalSpritesDir: extDir });
+    const rw1Metrics = runShowcase({ outDir: tmp, externalSpritesDir: extDir });
+    assert.equal(rw1Metrics.godotPreflight.ok, true);
+    assert.equal(rw1Metrics.godotPreflight.localGuiGodotSpawned, false);
+    assert.ok(
+      rw1Metrics.godotPreflight.checkedScripts >= 1 || rw1Metrics.godotPreflight.skipped === true,
+      `expected checkedScripts >= 1 or skipped === true, got ${JSON.stringify(rw1Metrics.godotPreflight)}`,
+    );
     const heroRoot = path.join(tmp, 'sprites', 'hero');
     assert.deepEqual(fs.readdirSync(path.join(heroRoot, 'idle')).sort(), ['my_idle_0.png', 'my_idle_1.png']);
     assert.deepEqual(fs.readdirSync(path.join(heroRoot, 'run')).sort(), ['my_run_0.png', 'my_run_1.png', 'my_run_2.png', 'my_run_3.png', 'my_run_4.png']);

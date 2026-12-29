@@ -61,7 +61,9 @@ function makeTempDir(prefix) {
 }
 
 function hasLocalGodot() {
-  const candidates = ['/Applications/Godot.app/Contents/MacOS/Godot', '/opt/homebrew/bin/godot', 'godot'];
+  const candidates = (typeof process.env.PILOT2D_GODOT_BIN === 'string' && process.env.PILOT2D_GODOT_BIN.length > 0)
+    ? [process.env.PILOT2D_GODOT_BIN]
+    : ['/Applications/Godot.app/Contents/MacOS/Godot', '/opt/homebrew/bin/godot', 'godot'];
   for (const c of candidates) {
     if (c.startsWith('/') && !fs.existsSync(c)) continue;
     const r = spawnSync(c, ['--version'], { shell: false, encoding: 'utf8', timeout: 5000 });

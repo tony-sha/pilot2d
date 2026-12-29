@@ -1370,8 +1370,29 @@ export function runShowcase({
     '--gate', path.join(godotProjDir, 'pilot2d', 'gate.json'),
     '--preflight-only',
     '--json',
-  ]);
+  ], { allowFail: true });
   const preflightReport = parseJsonSafe(preflightRes.stdout);
+  let godotPreflight;
+  if (preflightRes.status !== 0) {
+    if (preflightReport?.error?.code === 'GODOT_NOT_FOUND') {
+      godotPreflight = {
+        ok: true,
+        skipped: true,
+        reason: 'godot_not_installed',
+        checkedScripts: 0,
+        localGuiGodotSpawned: false,
+      };
+    } else {
+      const detail = redactPaths((preflightRes.stderr || preflightRes.stdout || '').trim()).slice(0, 800);
+      throw new Error(`pilot2d verify --preflight-only exited ${preflightRes.status}: ${detail}`);
+    }
+  } else {
+    godotPreflight = {
+      ok: Boolean(preflightReport?.ok ?? true),
+      checkedScripts: preflightReport?.preflight?.checkedScripts ?? preflightReport?.checkedScripts ?? null,
+      localGuiGodotSpawned: false,
+    };
+  }
   const godotPreflightMs = Date.now() - preflightStartMs;
 
   // Step 4 — Optional live Lima Linux VM Godot 4.8 16-frame action-filmstrip capture
@@ -1448,11 +1469,7 @@ export function runShowcase({
       ...(cardPngRendered ? { cardPngFile: 'before-after-card.png' } : {}),
     },
     ...(lancerMetrics ? { heroB: lancerMetrics } : {}),
-    godotPreflight: {
-      ok: Boolean(preflightReport?.ok ?? true),
-      checkedScripts: preflightReport?.preflight?.checkedScripts ?? preflightReport?.checkedScripts ?? null,
-      localGuiGodotSpawned: false,
-    },
+    godotPreflight,
     ...(vmMetrics ? { vmVerify: vmMetrics } : {}),
     prepOk: prepRes.status === 0,
   };
