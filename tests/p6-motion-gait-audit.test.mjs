@@ -935,3 +935,193 @@ test('P2-1 & P2-2: diagonal scrolling background still triggers STATIC_SPRITE_SL
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+// =============================================================================
+// Rework #2 Regressions — Periodic multi-actor dst-box exclusion & 1px diagonal horizon
+// =============================================================================
+
+function drawPeriodicFloorScene(width, height, scrollX, period = 32) {
+  const img = createImage(width, height, [28, 34, 48, 255]);
+  const floorY = Math.floor(height * 0.56);
+  for (let y = 0; y < floorY; y += 1) {
+    const t = y / floorY;
+    fillRect(img, 0, y, width, 1, [
+      Math.round(30 + t * 22),
+      Math.round(38 + t * 26),
+      Math.round(56 + t * 30),
+      255,
+    ]);
+  }
+  for (let y = floorY; y < height; y += 1) {
+    const localY = y - floorY;
+    for (let x = 0; x < width; x += 1) {
+      const wx = ((x + scrollX) % period + period) % period;
+      const edge = wx === 0 || wx === Math.floor(period / 2) || localY % 16 === 0;
+      const chk = (Math.floor(wx / (period / 2)) + Math.floor(localY / 16)) % 2 === 0;
+      const ridge = (wx % 8 === 0) ? 18 : -8;
+      const r = edge ? 24 : (chk ? 126 : 64) + ridge;
+      const g = edge ? 24 : (chk ? 112 : 58) + ridge;
+      const b = edge ? 28 : (chk ? 92 : 52) + ridge;
+      setPixel(img, x, y, Math.max(0, Math.min(255, r)), Math.max(0, Math.min(255, g)), Math.max(0, Math.min(255, b)), 255);
+    }
+  }
+  fillRect(img, 0, floorY, width, 3, [158, 142, 110, 255]);
+  return img;
+}
+
+function drawHorizonDiagonalScene(width, height, scrollX, scrollY, horizonY = 132) {
+  const img = createImage(width, height, [28, 36, 52, 255]);
+  // Stationary sky above horizonY
+  for (let y = 0; y < horizonY; y += 1) {
+    const t = y / Math.max(1, horizonY);
+    fillRect(img, 0, y, width, 1, [
+      Math.round(28 + t * 18),
+      Math.round(36 + t * 24),
+      Math.round(56 + t * 26),
+      255,
+    ]);
+  }
+  // Sharp non-periodic textured floor below horizonY scrolling diagonally by (-scrollX, -scrollY)
+  for (let y = horizonY; y < height; y += 1) {
+    const wy = y + scrollY;
+    for (let x = 0; x < width; x += 1) {
+      const wx = x + scrollX;
+      const edge = (Math.abs(wx) % 19 === 0) || (Math.abs(wy) % 17 === 0);
+      const chk = (Math.floor(wx / 19) + Math.floor(wy / 17)) % 2 === 0;
+      const grain = ((wx * 31 + wy * 17) & 31) - 16;
+      const r = edge ? 26 : (chk ? 124 : 68) + grain;
+      const g = edge ? 24 : (chk ? 110 : 60) + grain;
+      const b = edge ? 24 : (chk ? 88 : 54) + grain;
+      setPixel(img, x, y, Math.max(0, Math.min(255, r)), Math.max(0, Math.min(255, g)), Math.max(0, Math.min(255, b)), 255);
+    }
+  }
+  fillRect(img, 0, horizonY, width, 2, [162, 146, 114, 255]);
+  return img;
+}
+
+test('P1-1 RW2: 2-actor and 3-actor same-Y-band periodic floor (period=32, bgShift=-20,0) flags ONLY static_guy', () => {
+  const tmp = makeTempDir('pilot2d-p6-rw2-p11-');
+  try {
+    const frozenActor = makeSolidActorSprite(0);
+    for (const actorCount of [2, 3]) {
+      const framesDir = path.join(tmp, `frames-${actorCount}`);
+      const outDir = path.join(tmp, `out-${actorCount}`);
+      fs.mkdirSync(framesDir, { recursive: true });
+      const boxes = [];
+      for (let i = 0; i < 6; i += 1) {
+        // trueBgShift = (-20, 0) on period=32 textured floor -> alias at (+12, 0)
+        const scene = drawPeriodicFloorScene(actorCount === 2 ? 560 : 760, 240, i * 20, 32);
+        const ay = 78;
+        const sx = 40 + i * 24;
+        const wx = 260 + i * 24;
+        compositeActorOpaque(scene, frozenActor, sx, ay);
+        compositeActorOpaque(scene, makeSolidActorSprite(i), wx, ay);
+        boxes.push({ frame: i, actor: 'static_guy', x: sx - 12, y: ay - 6, w: frozenActor.width + 24, h: frozenActor.height + 22 });
+        boxes.push({ frame: i, actor: 'walk_guy', x: wx - 12, y: ay - 6, w: frozenActor.width + 24, h: frozenActor.height + 22 });
+        if (actorCount === 3) {
+          const ex = 480 + i * 24;
+          compositeActorOpaque(scene, makeSolidActorSprite((i + 3) % 6), ex, ay);
+          boxes.push({ frame: i, actor: 'npc_walk', x: ex - 12, y: ay - 6, w: frozenActor.width + 24, h: frozenActor.height + 22 });
+        }
+        fs.writeFileSync(path.join(framesDir, `f0${i}.png`), encodePng(scene));
+      }
+      const boxesPath = path.join(tmp, `boxes-${actorCount}.json`);
+      fs.writeFileSync(boxesPath, JSON.stringify({ boxes }));
+
+      const res = runCli([
+        'anim', 'audit-motion',
+        '--frames-dir', framesDir,
+        '--actor-boxes', boxesPath,
+        '--out', outDir,
+        '--json',
+      ]);
+      assert.equal(res.status, 1, `actorCount=${actorCount}: ${res.stdout}${res.stderr}`);
+      const report = JSON.parse(res.stdout);
+      assert.equal(report.ok, false);
+      assert.equal(report.findings.length, 1, `actorCount=${actorCount} should flag ONLY static_guy`);
+      assert.equal(report.findings[0].actor, 'static_guy');
+      assert.equal(report.findings[0].code, 'STATIC_SPRITE_SLIDE');
+      const byActor = new Map(report.actors.map((a) => [a.actor, a]));
+      assert.equal(byActor.get('static_guy').status, 'fail');
+      assert.ok(byActor.get('static_guy').medianCoreDiffPct < 2.5, `static_guy medCore=${byActor.get('static_guy').medianCoreDiffPct}`);
+      assert.equal(byActor.get('walk_guy').status, 'pass');
+      assert.ok(byActor.get('walk_guy').medianCoreDiffPct >= 2.5, `walk_guy medCore=${byActor.get('walk_guy').medianCoreDiffPct}`);
+      if (actorCount === 3) {
+        assert.equal(byActor.get('npc_walk').status, 'pass');
+        assert.ok(byActor.get('npc_walk').medianCoreDiffPct >= 2.5);
+      }
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('P2-1 RW2: exact 1px 2D shift + horizon split catches diag-16-4, diag-20-8, diag-neg-12-6, diag-odd-7-5 while passing animated walker', () => {
+  const tmp = makeTempDir('pilot2d-p6-rw2-p21-');
+  try {
+    const frozenActor = makeSolidActorSprite(0);
+    const cases = [
+      { id: 'diag-16-4', sx: 16, sy: 4 },
+      { id: 'diag-20-8', sx: 20, sy: 8 },
+      { id: 'diag-neg-12-6', sx: -12, sy: 6 },
+      { id: 'diag-odd-7-5', sx: 7, sy: 5 },
+    ];
+    for (const c of cases) {
+      const framesDir = path.join(tmp, c.id);
+      const outDir = path.join(tmp, `out-${c.id}`);
+      fs.mkdirSync(framesDir, { recursive: true });
+      const boxes = [];
+      for (let i = 0; i < 6; i += 1) {
+        const scene = drawHorizonDiagonalScene(440, 260, i * c.sx, i * c.sy, 132);
+        const ax = 48 + i * 28;
+        const ay = 78;
+        compositeActorOpaque(scene, frozenActor, ax, ay);
+        fs.writeFileSync(path.join(framesDir, `f0${i}.png`), encodePng(scene));
+        boxes.push({ frame: i, actor: 'player', x: ax - 14, y: ay - 6, w: frozenActor.width + 28, h: frozenActor.height + 24 });
+      }
+      const boxesPath = path.join(tmp, `${c.id}.json`);
+      fs.writeFileSync(boxesPath, JSON.stringify({ boxes }));
+
+      const res = runCli([
+        'anim', 'audit-motion',
+        '--frames-dir', framesDir,
+        '--actor-boxes', boxesPath,
+        '--out', outDir,
+        '--json',
+      ]);
+      assert.equal(res.status, 1, `${c.id}: ${res.stdout}${res.stderr}`);
+      const report = JSON.parse(res.stdout);
+      assert.equal(report.ok, false, `${c.id} must fail`);
+      assert.equal(report.findings[0].code, 'STATIC_SPRITE_SLIDE', `${c.id} code`);
+      assert.ok(report.actors[0].medianCoreDiffPct < 2.5, `${c.id} medCore=${report.actors[0].medianCoreDiffPct}`);
+    }
+
+    // Animated walker on diag-odd-7-5 fixed-Y horizon MUST pass exit 0
+    const passDir = path.join(tmp, 'diag-odd-7-5-pass');
+    fs.mkdirSync(passDir, { recursive: true });
+    const passBoxes = [];
+    for (let i = 0; i < 6; i += 1) {
+      const scene = drawHorizonDiagonalScene(440, 260, i * 7, i * 5, 132);
+      const ax = 48 + i * 28;
+      const ay = 78;
+      compositeActorOpaque(scene, makeSolidActorSprite(i), ax, ay);
+      fs.writeFileSync(path.join(passDir, `f0${i}.png`), encodePng(scene));
+      passBoxes.push({ frame: i, actor: 'walker', x: ax - 14, y: ay - 6, w: frozenActor.width + 28, h: frozenActor.height + 24 });
+    }
+    const passBoxPath = path.join(tmp, 'diag-odd-7-5-pass.json');
+    fs.writeFileSync(passBoxPath, JSON.stringify({ boxes: passBoxes }));
+    const passRes = runCli([
+      'anim', 'audit-motion',
+      '--frames-dir', passDir,
+      '--actor-boxes', passBoxPath,
+      '--out', path.join(tmp, 'out-diag-odd-pass'),
+      '--json',
+    ]);
+    assert.equal(passRes.status, 0, passRes.stdout + passRes.stderr);
+    const passReport = JSON.parse(passRes.stdout);
+    assert.equal(passReport.ok, true);
+    assert.equal(passReport.findings.length, 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
