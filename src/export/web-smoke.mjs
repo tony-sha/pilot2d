@@ -1,0 +1,1449 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { spawn } from 'node:child_process';
+import {
+  assertNoNullByte,
+  ensureDir,
+  Pilot2DError,
+  resolveContainedPath,
+  spawnFileCapture,
+  writeFileContained,
+} from '../security/safe-io.mjs';
+import { decodePng } from '../imaging/png.mjs';
+import { containsHostPath } from '../schema/export.mjs';
+import {
+  validateWebSmokeReport,
+  WEB_SMOKE_REPORT_SCHEMA_URI,
+} from '../schema/web-smoke.mjs';
+
+export const DEFAULT_SMOKE_TIMEOUT_MS = 30_000;
+export const DEFAULT_SMOKE_SETTLE_MS = 1_500;
+export const SMOKE_SCREENSHOT_FILE = 'smoke-screenshot.png';
+export const SMOKE_REPORT_FILE = 'web-smoke-report.json';
+
+const CHROME_CANDIDATES = Object.freeze([
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/Applications/Chromium.app/Contents/MacOS/Chromium',
+  '/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary',
+  'google-chrome',
+  'chromium',
+  'chromium-browser',
+  'chrome',
+]);
+
+const MIME_TYPES = Object.freeze({
+  '.html': 'text/html; charset=utf-8',
+  '.htm': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.pck': 'application/octet-stream',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.svg': 'image/svg+xml',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.json': 'application/json; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.mp3': 'audio/mpeg',
+  '.ogg': 'audio/ogg',
+  '.wav': 'audio/wav',
+});
+
+export const WEBGL_ERROR_RE = /\b(?:webgl|shader|gl_invalid|context lost|program link|compile error|fragment shader|vertex shader)\b/i;
+const DEVTOOLS_WS_RE = /DevTools listening on (ws:\/\/127\.0\.0\.1:\d+\/[^\s]+)/;
+const ENCODED_TRAVERSAL_RE = /%2e%2e|%5c|%00/i;
+
+const WEBGL_SMOKE_PROBE_SCRIPT = `(() => {
+  if (window.__pilot2dSmokeProbe) return;
+  const state = {
+    webglDrawCalls: 0,
+    firstDrawMs: null,
+    shaderErrors: [],
+    contextLost: false,
+  };
+  const seenErrors = new Set();
+  const watchedCanvases = new WeakSet();
+  function recordShaderError(msg) {
+    const clean = String(msg || 'WebGL shader/program error').replace(/[\\r\\n]+/g, ' ').trim().slice(0, 400);
+    if (!clean || seenErrors.has(clean) || state.shaderErrors.length >= 50) return;
+    seenErrors.add(clean);
+    state.shaderErrors.push(clean);
+  }
+  function noteDraw(gl) {
+    state.webglDrawCalls += 1;
+    if (state.firstDrawMs === null) {
+      state.firstDrawMs = Math.round(performance.now());
+    }
+    try {
+      const cv = gl && gl.canvas;
+      if (cv && typeof cv.addEventListener === 'function' && !watchedCanvases.has(cv)) {
+        watchedCanvases.add(cv);
+        cv.addEventListener('webglcontextlost', () => {
+          state.contextLost = true;
+        }, { once: false });
+      }
+    } catch (_) {
+      // Passive probe must never affect rendering.
+    }
+  }
+  const drawMethods = ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced'];
+  function instrumentProto(proto) {
+    if (!proto) return;
+    for (const name of drawMethods) {
+      const orig = proto[name];
+      if (typeof orig !== 'function') continue;
+      proto[name] = function pilot2dDrawProbe() {
+        noteDraw(this);
+        return orig.apply(this, arguments);
+      };
+    }
+    if (typeof proto.getShaderParameter === 'function') {
+      const origShaderParam = proto.getShaderParameter;
+      proto.getShaderParameter = function pilot2dShaderParamProbe(shader, pname) {
+        const res = origShaderParam.apply(this, arguments);
+        try {
+          if (pname === this.COMPILE_STATUS && res === false) {
+            const log = typeof this.getShaderInfoLog === 'function' ? this.getShaderInfoLog(shader) : '';
+            recordShaderError(log || 'Shader compile error');
+          }
+        } catch (_) {}
+        return res;
+      };
+    }
+    if (typeof proto.getProgramParameter === 'function') {
+      const origProgramParam = proto.getProgramParameter;
+      proto.getProgramParameter = function pilot2dProgramParamProbe(program, pname) {
+        const res = origProgramParam.apply(this, arguments);
+        try {
+          if (pname === this.LINK_STATUS && res === false) {
+            const log = typeof this.getProgramInfoLog === 'function' ? this.getProgramInfoLog(program) : '';
+            recordShaderError(log || 'Program link error');
+          }
+        } catch (_) {}
+        return res;
+      };
+    }
+  }
+  if (typeof WebGL2RenderingContext !== 'undefined') instrumentProto(WebGL2RenderingContext.prototype);
+  if (typeof WebGLRenderingContext !== 'undefined') instrumentProto(WebGLRenderingContext.prototype);
+  window.__pilot2dSmokeProbe = state;
+})();`;
+
+export const LOADING_OVERLAY_SELECTOR = '#status, [data-pilot2d-status], #status-progress, [role="status"]';
+
+export function buildLoadingOverlayProbeExpression() {
+  return `(() => {
+        const isElemOrAncestorHidden = (el) => {
+          if (!el || el.isConnected === false) return true;
+          const isRoleStatus = Boolean(el.matches && el.matches('[role="status"]'));
+          const opacityThreshold = isRoleStatus ? 0.05 : 0.01;
+          let cur = el;
+          while (cur && cur !== document.documentElement) {
+            if (cur.hidden || (cur.classList && cur.classList.contains('hidden'))) return true;
+            if (cur.getAttribute && cur.getAttribute('aria-hidden') === 'true') return true;
+            const cs = getComputedStyle(cur);
+            if (cs.display === 'none' || cs.visibility === 'hidden') return true;
+            const opacity = Number.parseFloat(cs.opacity);
+            if (Number.isFinite(opacity) && opacity <= opacityThreshold) return true;
+            cur = cur.parentElement;
+          }
+          const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+          if (!r || r.width <= 0 || r.height <= 0) return true;
+          if (isRoleStatus && (r.width <= 2 || r.height <= 2)) return true;
+          return false;
+        };
+        const overlayEls = document.querySelectorAll('${LOADING_OVERLAY_SELECTOR}');
+        let overlayHidden = true;
+        for (const el of overlayEls) {
+          if (!isElemOrAncestorHidden(el)) {
+            overlayHidden = false;
+            break;
+          }
+        }
+        return overlayHidden;
+      })()`;
+}
+
+function safeDecodeUriFragment(text) {
+  if (!text.includes('%')) return text;
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text.replace(/%[0-9A-Fa-f]{2}/g, (seq) => {
+      try {
+        return decodeURIComponent(seq);
+      } catch {
+        return seq;
+      }
+    });
+  }
+}
+
+export function sanitizeSmokeText(raw, extraPaths = []) {
+  let out = String(raw ?? '').replaceAll(/[\r\n]+/g, ' ').trim();
+  const home = os.homedir();
+  for (const p of [...extraPaths, home]) {
+    if (p && typeof p === 'string' && p.length > 1) {
+      out = out.replaceAll(p, '<redacted>');
+      const encoded = encodeURI(p);
+      if (encoded !== p) {
+        out = out.replaceAll(encoded, '<redacted>');
+      }
+    }
+  }
+  out = out.replaceAll(/file:\/\/[^\s"'<>|]+/gi, (rawFileUrl) => {
+    const decoded = safeDecodeUriFragment(rawFileUrl);
+    for (const p of [...extraPaths, home]) {
+      if (p && typeof p === 'string' && p.length > 1 && decoded.includes(p)) {
+        return '<file-url>';
+      }
+    }
+    return '<file-url>';
+  });
+  if (out.includes('%')) {
+    const decoded = safeDecodeUriFragment(out);
+    for (const p of [...extraPaths, home]) {
+      if (p && typeof p === 'string' && p.length > 1 && decoded.includes(p)) {
+        out = decoded.replaceAll(p, '<redacted>');
+      }
+    }
+    if (containsHostPath(decoded)) {
+      out = decoded;
+    }
+  }
+  if (containsHostPath(out)) {
+    out = out
+      .replaceAll(/[A-Za-z]:\\[^\s"'<>|]+/g, '<host-path>')
+      .replaceAll(/\/(?:Users|home|private\/var\/folders|var\/folders)\/[^\s"'<>|]+/gi, '<host-path>');
+  }
+  return out.slice(0, 500);
+}
+
+export function assertSafeDirPath(targetPath, label) {
+  assertNoNullByte(targetPath, label);
+  const resolved = path.resolve(targetPath);
+  let stat;
+  try {
+    stat = fs.lstatSync(resolved);
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      throw new Pilot2DError(`Directory not found for ${label}`, 2, 'ENOENT');
+    }
+    throw new Pilot2DError(`Cannot inspect ${label} (${err?.code || 'unknown'})`, 2, 'IO_ERROR');
+  }
+  if (stat.isSymbolicLink()) {
+    throw new Pilot2DError(`Path containment violation: refusing symlink for ${label}`, 2, 'SYMLINK_ESCAPE');
+  }
+  if (!stat.isDirectory()) {
+    throw new Pilot2DError(`Expected directory for ${label}`, 2, 'NOT_DIR');
+  }
+  return resolved;
+}
+
+export function assertSafeHtmlFilePath(targetPath, label = '--file') {
+  assertNoNullByte(targetPath, label);
+  const resolved = path.resolve(targetPath);
+  let stat;
+  try {
+    stat = fs.lstatSync(resolved);
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      throw new Pilot2DError(`HTML file not found for ${label}`, 2, 'ENOENT');
+    }
+    throw new Pilot2DError(`Cannot inspect ${label} (${err?.code || 'unknown'})`, 2, 'IO_ERROR');
+  }
+  if (stat.isSymbolicLink()) {
+    throw new Pilot2DError(`Path containment violation: refusing symlink for ${label}`, 2, 'SYMLINK_ESCAPE');
+  }
+  if (!stat.isFile()) {
+    throw new Pilot2DError(`Expected regular HTML file for ${label}`, 2, 'NOT_FILE');
+  }
+  // Verify containment via safe-io helper (rejects symlink leaf and ancestor escapes)
+  const contained = resolveContainedPath(path.dirname(resolved), path.basename(resolved), {
+    mustExist: true,
+    rejectSymlinkLeaf: true,
+  });
+  const ext = path.extname(contained).toLowerCase();
+  if (ext !== '.html' && ext !== '.htm') {
+    throw new Pilot2DError(`Expected .html or .htm file for ${label}`, 2, 'INVALID_EXTENSION');
+  }
+  return contained;
+}
+
+export function assertSafeOutDirPath(targetPath, label = '--out') {
+  assertNoNullByte(targetPath, label);
+  const resolved = path.resolve(targetPath);
+  try {
+    const stat = fs.lstatSync(resolved);
+    if (stat.isSymbolicLink()) {
+      throw new Pilot2DError(`Path containment violation: refusing symlink for ${label}`, 2, 'SYMLINK_ESCAPE');
+    }
+    if (!stat.isDirectory()) {
+      throw new Pilot2DError(`Expected directory for ${label}`, 2, 'NOT_DIR');
+    }
+  } catch (err) {
+    if (err instanceof Pilot2DError) throw err;
+    if (err?.code !== 'ENOENT') {
+      throw new Pilot2DError(`Cannot inspect ${label} (${err?.code || 'unknown'})`, 2, 'IO_ERROR');
+    }
+  }
+  return resolved;
+}
+
+/**
+ * Discover a local Chrome/Chromium executable (read-only `--version` probe, `shell: false`).
+ */
+export function findChromeBinary(explicitBin = null, { probeFn = spawnFileCapture } = {}) {
+  const candidates = explicitBin ? [explicitBin] : CHROME_CANDIDATES;
+  for (const cand of candidates) {
+    if (typeof cand !== 'string' || cand.length === 0) continue;
+    try {
+      assertNoNullByte(cand, '--chrome-bin');
+    } catch {
+      if (explicitBin) throw new Pilot2DError('Invalid --chrome-bin path', 2, 'INVALID_PATH');
+      continue;
+    }
+    if (cand.startsWith('/') || path.isAbsolute(cand)) {
+      if (!fs.existsSync(cand)) continue;
+    }
+    const res = probeFn(cand, ['--version'], { timeout: 5000 });
+    if (res && !res.error && res.status === 0) {
+      const text = `${res.stdout || ''}\n${res.stderr || ''}`.trim();
+      const firstLine = text.split('\n').find((l) => l.trim().length > 0) ?? null;
+      return { found: true, path: cand, version: firstLine };
+    }
+  }
+  return { found: false, path: null, version: null };
+}
+
+/**
+ * Read-only Chrome readiness summary for `pilot2d doctor --json` (no host paths exposed).
+ */
+export function probeChromeSummary({ probeFn = spawnFileCapture } = {}) {
+  const info = findChromeBinary(null, { probeFn });
+  return {
+    found: info.found,
+    version: info.version ? sanitizeSmokeText(info.version) : null,
+    binary: info.found ? 'detected' : null,
+  };
+}
+
+/**
+ * Compute fast deterministic luminance stats from a decoded RGBA8 image.
+ */
+export function analyzeFrameLuminance(image) {
+  const { width, height, data } = image;
+  const totalPixels = width * height;
+  if (totalPixels <= 0) {
+    return { nonBlank: false, luminanceMean: 0, luminanceStdDev: 0, uniqueColorSample: 0 };
+  }
+  const targetSamples = Math.min(totalPixels, 16_384);
+  const stride = Math.max(1, Math.floor(totalPixels / targetSamples));
+  let count = 0;
+  let sum = 0;
+  let sumSq = 0;
+  const seenColors = new Set();
+
+  for (let p = 0; p < totalPixels; p += stride) {
+    const i = p * 4;
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    sum += lum;
+    sumSq += lum * lum;
+    if (seenColors.size < 4096) {
+      // Exact 24-bit packed RGB color sample
+      seenColors.add((r << 16) | (g << 8) | b);
+    }
+    count += 1;
+  }
+
+  const mean = sum / count;
+  const variance = Math.max(0, sumSq / count - mean * mean);
+  const stdDev = Math.sqrt(variance);
+  const uniqueColorSample = seenColors.size;
+  const nonBlank = stdDev >= 1.5 || uniqueColorSample >= 8;
+
+  return {
+    nonBlank,
+    luminanceMean: Number(mean.toFixed(2)),
+    luminanceStdDev: Number(stdDev.toFixed(2)),
+    uniqueColorSample,
+  };
+}
+
+export const SANDBOX_HOST_ROUTE = '/__pilot2d_sandbox_host__.html';
+
+function buildSandboxIframeHostHtml(iframeSrc = '/') {
+  const safeSrc = String(iframeSrc).replaceAll('"', '&quot;');
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<title>pilot2d Sandbox Frame</title>
+<style>
+html, body, iframe {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #000;
+}
+iframe { display: block; }
+</style>
+</head>
+<body>
+<iframe id="pilot2d-sandbox-frame" sandbox="allow-scripts" src="${safeSrc}"></iframe>
+</body>
+</html>
+`;
+}
+
+/**
+ * Start a strictly contained, loopback-only (`127.0.0.1:0`) static HTTP server.
+ * Rejects `..`, URL-encoded `%2e%2e`, `\`, NUL, and symlinks with HTTP `403`.
+ */
+export async function startStaticWebServer({ rootDir, coopCoep = false, sandboxIframe = false, singleHtmlEntry = null } = {}) {
+  const safeRoot = assertSafeDirPath(rootDir, '--dir');
+  const realRoot = fs.realpathSync(safeRoot);
+  const sockets = new Set();
+
+  function setSecurityHeaders(res) {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
+    if (sandboxIframe) {
+      // Required so an opaque-origin <iframe sandbox="allow-scripts"> (Origin: null)
+      // can fetch sibling index.js / index.wasm / index.pck from the host server.
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    }
+    if (coopCoep) {
+      res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+      res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+    }
+  }
+
+  function sendText(res, code, message) {
+    setSecurityHeaders(res);
+    res.statusCode = code;
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.end(message);
+  }
+
+  const server = http.createServer((req, res) => {
+    const method = (req.method || 'GET').toUpperCase();
+    if (method !== 'GET' && method !== 'HEAD') {
+      sendText(res, 405, 'Method Not Allowed');
+      return;
+    }
+
+    const rawUrl = String(req.url || '/');
+    const qIdx = rawUrl.indexOf('?');
+    const hIdx = rawUrl.indexOf('#');
+    const cutEnd = Math.min(qIdx >= 0 ? qIdx : rawUrl.length, hIdx >= 0 ? hIdx : rawUrl.length);
+    const rawPathname = rawUrl.slice(0, cutEnd);
+
+    if (
+      rawPathname.includes('\0') ||
+      rawPathname.includes('\\') ||
+      ENCODED_TRAVERSAL_RE.test(rawPathname) ||
+      rawPathname.includes('..')
+    ) {
+      sendText(res, 403, 'Forbidden');
+      return;
+    }
+
+    let decoded;
+    try {
+      decoded = decodeURIComponent(rawPathname);
+    } catch {
+      sendText(res, 400, 'Bad Request');
+      return;
+    }
+
+    if (
+      !decoded.startsWith('/') ||
+      decoded.includes('\0') ||
+      decoded.includes('\\') ||
+      ENCODED_TRAVERSAL_RE.test(decoded) ||
+      decoded.split('/').some((seg) => seg === '..')
+    ) {
+      sendText(res, 403, 'Forbidden');
+      return;
+    }
+
+    let relPath = decoded.replace(/^\/+/, '');
+    if (sandboxIframe && `/${relPath}` === SANDBOX_HOST_ROUTE) {
+      const targetSrc = singleHtmlEntry ? `/${singleHtmlEntry}` : '/';
+      const body = Buffer.from(buildSandboxIframeHostHtml(targetSrc), 'utf8');
+      setSecurityHeaders(res);
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Content-Length', String(body.length));
+      if (method === 'HEAD') {
+        res.end();
+        return;
+      }
+      res.end(body);
+      return;
+    }
+    if (relPath.length === 0) relPath = singleHtmlEntry || 'index.html';
+
+    let filePath;
+    try {
+      filePath = resolveContainedPath(realRoot, relPath, {
+        mustExist: false,
+        rejectSymlinkLeaf: true,
+      });
+    } catch (err) {
+      if (err instanceof Pilot2DError && (err.code === 'PATH_TRAVERSAL' || err.code === 'SYMLINK_ESCAPE')) {
+        sendText(res, 403, 'Forbidden');
+        return;
+      }
+      sendText(res, 400, 'Bad Request');
+      return;
+    }
+
+    let stat;
+    try {
+      stat = fs.lstatSync(filePath);
+    } catch (err) {
+      if (err?.code === 'ENOENT') {
+        sendText(res, 404, 'Not Found');
+        return;
+      }
+      sendText(res, 403, 'Forbidden');
+      return;
+    }
+
+    if (stat.isSymbolicLink()) {
+      sendText(res, 403, 'Forbidden');
+      return;
+    }
+    if (stat.isDirectory()) {
+      const idxRel = `${relPath.replace(/\/+$/, '')}/index.html`;
+      try {
+        filePath = resolveContainedPath(realRoot, idxRel, {
+          mustExist: false,
+          rejectSymlinkLeaf: true,
+        });
+        stat = fs.lstatSync(filePath);
+      } catch (err) {
+        if (err?.code === 'ENOENT') {
+          sendText(res, 404, 'Not Found');
+          return;
+        }
+        sendText(res, 403, 'Forbidden');
+        return;
+      }
+      if (stat.isSymbolicLink() || !stat.isFile()) {
+        sendText(res, 403, 'Forbidden');
+        return;
+      }
+    } else if (!stat.isFile()) {
+      sendText(res, 403, 'Forbidden');
+      return;
+    }
+
+    const ext = path.extname(filePath).toLowerCase();
+    const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+    setSecurityHeaders(res);
+    res.statusCode = 200;
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Content-Length', String(stat.size));
+    if (method === 'HEAD') {
+      res.end();
+      return;
+    }
+    const stream = fs.createReadStream(filePath);
+    stream.on('error', () => {
+      if (!res.headersSent) {
+        sendText(res, 500, 'Internal Server Error');
+      } else {
+        res.destroy();
+      }
+    });
+    stream.pipe(res);
+  });
+
+  server.on('connection', (socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+  });
+
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.removeListener('error', reject);
+      resolve();
+    });
+  });
+
+  const addr = server.address();
+  const port = addr && typeof addr === 'object' ? addr.port : 0;
+  const url = `http://127.0.0.1:${port}/`;
+
+  return {
+    port,
+    url,
+    server,
+    async close() {
+      for (const sock of sockets) {
+        try {
+          sock.destroy();
+        } catch {
+          // Ignore
+        }
+      }
+      sockets.clear();
+      await new Promise((resolve) => {
+        server.close(() => resolve());
+      });
+    },
+  };
+}
+
+function assertLoopbackWsUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Pilot2DError('Invalid DevTools WebSocket URL', 2, 'CDP_ERROR');
+  }
+  if (parsed.protocol !== 'ws:' || parsed.hostname !== '127.0.0.1') {
+    throw new Pilot2DError('Refusing non-loopback DevTools WebSocket URL', 2, 'CDP_ERROR');
+  }
+  return parsed.toString();
+}
+
+export function createCdpClient(wsUrl) {
+  if (typeof globalThis.WebSocket !== 'function') {
+    throw new Pilot2DError('Node.js built-in WebSocket is required (Node >= 22)', 2, 'NODE_UNSUPPORTED');
+  }
+  const safeWsUrl = assertLoopbackWsUrl(wsUrl);
+  const ws = new globalThis.WebSocket(safeWsUrl);
+  let nextId = 1;
+  const pending = new Map();
+  const listeners = new Map();
+  let closed = false;
+
+  ws.addEventListener('message', (event) => {
+    let msg;
+    try {
+      msg = JSON.parse(String(event.data));
+    } catch {
+      return;
+    }
+    if (typeof msg.id === 'number' && pending.has(msg.id)) {
+      const entry = pending.get(msg.id);
+      pending.delete(msg.id);
+      clearTimeout(entry.timer);
+      if (msg.error) {
+        entry.reject(new Error(msg.error.message || 'CDP command failed'));
+      } else {
+        entry.resolve(msg.result ?? {});
+      }
+    } else if (typeof msg.method === 'string') {
+      const cbs = listeners.get(msg.method);
+      if (cbs) {
+        for (const cb of cbs) {
+          try {
+            cb(msg.params ?? {}, msg.sessionId ?? null);
+          } catch {
+            // Isolate listener errors
+          }
+        }
+      }
+    }
+  });
+
+  ws.addEventListener('close', () => {
+    closed = true;
+    for (const [, entry] of pending) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error('CDP WebSocket closed'));
+    }
+    pending.clear();
+  });
+
+  const openPromise = new Promise((resolve, reject) => {
+    ws.addEventListener('open', () => resolve(), { once: true });
+    ws.addEventListener('error', () => reject(new Pilot2DError('Failed to connect to Chrome DevTools WebSocket', 2, 'CDP_ERROR')), { once: true });
+  });
+
+  return {
+    async ready() {
+      await openPromise;
+    },
+    on(method, fn) {
+      if (!listeners.has(method)) listeners.set(method, []);
+      listeners.get(method).push(fn);
+    },
+    send(method, params = {}, sessionId = undefined, timeoutMs = 15_000) {
+      if (closed) return Promise.reject(new Error('CDP WebSocket already closed'));
+      const id = nextId;
+      nextId += 1;
+      const payload = { id, method, params, ...(sessionId ? { sessionId } : {}) };
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          reject(new Error(`CDP timeout waiting for ${method}`));
+        }, timeoutMs);
+        pending.set(id, { resolve, reject, timer });
+        ws.send(JSON.stringify(payload));
+      });
+    },
+    close() {
+      if (!closed) {
+        closed = true;
+        try {
+          ws.close();
+        } catch {
+          // Ignore
+        }
+      }
+    },
+  };
+}
+
+export function waitForDevToolsWsUrl(proc, timeoutMs = 12_000) {
+  return new Promise((resolve, reject) => {
+    let stderrBuf = '';
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        reject(new Pilot2DError('Timed out waiting for headless Chrome DevTools endpoint', 2, 'CHROME_TIMEOUT'));
+      }
+    }, timeoutMs);
+
+    const onData = (chunk) => {
+      stderrBuf += String(chunk);
+      const m = stderrBuf.match(DEVTOOLS_WS_RE);
+      if (m && !settled) {
+        settled = true;
+        clearTimeout(timer);
+        cleanup();
+        resolve(m[1]);
+      }
+      if (stderrBuf.length > 64 * 1024) {
+        stderrBuf = stderrBuf.slice(-32 * 1024);
+      }
+    };
+
+    const onExit = (code) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        cleanup();
+        reject(new Pilot2DError(`Headless Chrome exited early (code=${code})`, 2, 'CHROME_EXITED'));
+      }
+    };
+
+    const onError = (err) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        cleanup();
+        reject(new Pilot2DError(`Failed to spawn Chrome: ${err.message}`, 2, 'CHROME_SPAWN_ERROR'));
+      }
+    };
+
+    function cleanup() {
+      proc.stderr?.removeListener('data', onData);
+      proc.removeListener('exit', onExit);
+      proc.removeListener('error', onError);
+    }
+
+    proc.stderr?.on('data', onData);
+    proc.once('exit', onExit);
+    proc.once('error', onError);
+  });
+}
+
+export async function terminateProcessCleanly(proc) {
+  if (!proc || proc.exitCode !== null || proc.killed) return;
+  await new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (!done) {
+        done = true;
+        resolve();
+      }
+    };
+    proc.once('exit', finish);
+    try {
+      proc.kill('SIGTERM');
+    } catch {
+      finish();
+      return;
+    }
+    const forceTimer = setTimeout(() => {
+      if (proc.exitCode === null) {
+        try {
+          proc.kill('SIGKILL');
+        } catch {
+          // Ignore
+        }
+      }
+      setTimeout(finish, 300);
+    }, 2000);
+    proc.once('exit', () => clearTimeout(forceTimer));
+  });
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function extractUrlPath(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.pathname || '/';
+  } catch {
+    return sanitizeSmokeText(rawUrl).slice(0, 120) || '/';
+  }
+}
+
+export function formatRemoteObject(obj) {
+  if (!obj || typeof obj !== 'object') return '';
+  if (typeof obj.description === 'string' && obj.description.length > 0) return obj.description;
+  if (obj.value !== undefined) return String(obj.value);
+  return obj.type || '';
+}
+
+/**
+ * Run headless Chrome WebGL2 smoke verification against a Godot 4 Web export directory
+ * (`webDir`, served via ephemeral loopback HTTP) or standalone HTML file (`htmlFile`,
+ * navigated directly over `file://`).
+ */
+export async function runWebSmoke({
+  webDir = null,
+  htmlFile = null,
+  outDir = null,
+  timeoutMs = DEFAULT_SMOKE_TIMEOUT_MS,
+  settleMs = DEFAULT_SMOKE_SETTLE_MS,
+  coopCoep = false,
+  sandboxIframe = false,
+  chromeBin = null,
+  dryRun = false,
+  chromeProbeFn = spawnFileCapture,
+  smokeRunnerImpl = null,
+} = {}) {
+  const hasDir = webDir !== null && webDir !== undefined && webDir !== '';
+  const hasFile = htmlFile !== null && htmlFile !== undefined && htmlFile !== '';
+  if (hasDir && hasFile) {
+    throw new Pilot2DError(
+      'Cannot combine --dir and --file. Pass either --dir <webExportDir> or --file <single.html>.',
+      2,
+      'CONFLICTING_FLAGS',
+    );
+  }
+  if (!hasDir && !hasFile) {
+    throw new Pilot2DError(
+      'Missing required target: pass either --dir <webExportDir> or --file <single.html>.',
+      2,
+      'USAGE_ERROR',
+    );
+  }
+
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 180_000) {
+    throw new Pilot2DError('--timeout-ms must be an integer in [1000, 180000]', 2, 'USAGE_ERROR');
+  }
+  if (!Number.isInteger(settleMs) || settleMs < 0 || settleMs > 60_000) {
+    throw new Pilot2DError('--settle-ms must be an integer in [0, 60000]', 2, 'USAGE_ERROR');
+  }
+
+  const mode = hasFile ? 'file' : 'http';
+  let safeWebDir = null;
+  let safeHtmlFile = null;
+  let targetDirName = '';
+
+  if (mode === 'file') {
+    safeHtmlFile = assertSafeHtmlFilePath(htmlFile, '--file');
+    targetDirName = path.basename(safeHtmlFile);
+  } else {
+    safeWebDir = assertSafeDirPath(webDir, '--dir');
+    const indexHtmlPath = path.join(safeWebDir, 'index.html');
+    const hasIndexHtml = fs.existsSync(indexHtmlPath) && !fs.lstatSync(indexHtmlPath).isSymbolicLink();
+    if (!hasIndexHtml) {
+      throw new Pilot2DError('Web export directory is missing index.html', 2, 'ENOENT');
+    }
+    targetDirName = path.basename(safeWebDir);
+  }
+
+  const safeOutDir = outDir ? assertSafeOutDirPath(outDir, '--out') : null;
+
+  if (dryRun) {
+    const chromeInfo = findChromeBinary(chromeBin, { probeFn: chromeProbeFn });
+    return {
+      ok: true,
+      dryRun: true,
+      executed: false,
+      mode,
+      targetDirName,
+      coopCoep: mode === 'http' ? Boolean(coopCoep) : false,
+      sandboxIframe: Boolean(sandboxIframe),
+      timeoutMs,
+      settleMs,
+      chromeFound: chromeInfo.found,
+      chromeVersion: chromeInfo.version ? sanitizeSmokeText(chromeInfo.version) : null,
+      plannedChromeFlags: [
+        '--headless=new',
+        '--remote-debugging-port=0',
+        '--window-size=1280,720',
+        '--mute-audio',
+        '--enable-webgl',
+        '--use-gl=angle',
+        '--use-angle=swiftshader',
+      ],
+    };
+  }
+
+  if (!safeOutDir) {
+    throw new Pilot2DError('Missing required flag --out <dir>', 2, 'USAGE_ERROR');
+  }
+
+  const chromeInfo = findChromeBinary(chromeBin, { probeFn: chromeProbeFn });
+  if (!chromeInfo.found || !chromeInfo.path) {
+    throw new Pilot2DError(
+      'Chrome/Chromium binary not found. Install Google Chrome or pass --chrome-bin <path>.',
+      2,
+      'CHROME_MISSING',
+    );
+  }
+
+  ensureDir(safeOutDir);
+  const useHttpServer = mode === 'http' || Boolean(sandboxIframe);
+  const serverHandle = useHttpServer
+    ? await startStaticWebServer({
+        rootDir: mode === 'file' ? path.dirname(safeHtmlFile) : safeWebDir,
+        coopCoep: mode === 'http' ? Boolean(coopCoep) : false,
+        sandboxIframe: Boolean(sandboxIframe),
+        singleHtmlEntry: mode === 'file' ? path.basename(safeHtmlFile) : null,
+      })
+    : null;
+  const targetUrl = sandboxIframe
+    ? `${serverHandle.url.replace(/\/$/, '')}${SANDBOX_HOST_ROUTE}`
+    : (mode === 'file' ? pathToFileURL(safeHtmlFile).href : serverHandle.url);
+  const tmpProfile = fs.mkdtempSync(path.join(os.tmpdir(), 'pilot2d-chrome-smoke-'));
+  let chromeProc = null;
+  let cdp = null;
+
+  const consoleErrors = [];
+  const pageErrors = [];
+  const webglErrors = [];
+  const httpErrors = [];
+  const warnings = [];
+  let bootMs = 0;
+  let canvasFound = false;
+  let canvasSize = null;
+  let webglDrawCalls = 0;
+  let loadingOverlayHidden = false;
+  let pngBuffer = null;
+
+  const redactList = [
+    ...(safeWebDir ? [safeWebDir] : []),
+    ...(safeHtmlFile ? [safeHtmlFile, path.dirname(safeHtmlFile)] : []),
+    safeOutDir,
+    tmpProfile,
+  ];
+
+  try {
+    if (typeof smokeRunnerImpl === 'function') {
+      const injected = await smokeRunnerImpl({
+        mode,
+        url: targetUrl,
+        serverPort: serverHandle ? serverHandle.port : null,
+        chromePath: chromeInfo.path,
+        chromeVersion: chromeInfo.version,
+        timeoutMs,
+        settleMs,
+        coopCoep: mode === 'http' ? Boolean(coopCoep) : false,
+        sandboxIframe: Boolean(sandboxIframe),
+      });
+      bootMs = Math.max(0, Number(injected.bootMs ?? 0));
+      canvasFound = Boolean(injected.canvasFound);
+      canvasSize = Array.isArray(injected.canvasSize) ? injected.canvasSize : null;
+      webglDrawCalls = Math.max(0, Math.trunc(Number(injected.webglDrawCalls ?? 0)));
+      loadingOverlayHidden = Boolean(injected.loadingOverlayHidden);
+      pngBuffer = injected.pngBuffer ?? null;
+      for (const e of injected.consoleErrors ?? []) consoleErrors.push(sanitizeSmokeText(e, redactList));
+      for (const e of injected.pageErrors ?? []) pageErrors.push(sanitizeSmokeText(e, redactList));
+      for (const e of injected.webglErrors ?? []) webglErrors.push(sanitizeSmokeText(e, redactList));
+      for (const e of injected.httpErrors ?? []) {
+        httpErrors.push({
+          urlPath: sanitizeSmokeText(e.urlPath, redactList),
+          status: Number(e.status ?? 0),
+          reason: sanitizeSmokeText(e.reason ?? 'HTTP error', redactList),
+        });
+      }
+      for (const w of injected.warnings ?? []) warnings.push(sanitizeSmokeText(w, redactList));
+    } else {
+      const chromeArgs = [
+        '--headless=new',
+        '--remote-debugging-port=0',
+        `--user-data-dir=${tmpProfile}`,
+        '--window-size=1280,720',
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--disable-extensions',
+        '--disable-background-networking',
+        '--disable-sync',
+        '--mute-audio',
+        '--enable-webgl',
+        '--ignore-gpu-blocklist',
+        '--use-gl=angle',
+        '--use-angle=swiftshader',
+        '--enable-unsafe-swiftshader',
+        'about:blank',
+      ];
+
+      chromeProc = spawn(chromeInfo.path, chromeArgs, {
+        shell: false,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+
+      const wsUrl = await waitForDevToolsWsUrl(chromeProc, Math.min(timeoutMs, 15_000));
+      cdp = createCdpClient(wsUrl);
+      await cdp.ready();
+
+      const created = await cdp.send('Target.createTarget', { url: 'about:blank' });
+      const { sessionId } = await cdp.send('Target.attachToTarget', {
+        targetId: created.targetId,
+        flatten: true,
+      });
+
+      await cdp.send('Runtime.enable', {}, sessionId);
+      await cdp.send('Log.enable', {}, sessionId);
+      await cdp.send('Network.enable', {}, sessionId);
+      await cdp.send('Page.enable', {}, sessionId);
+      await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: WEBGL_SMOKE_PROBE_SCRIPT }, sessionId);
+
+      const seenHttpErrorUrls = new Set();
+      const seenShaderErrors = new Set();
+      const requestUrlLabels = new Map();
+      let glLostRecorded = false;
+      const frameContexts = new Map();
+      const attachedChildSessions = new Set();
+      let mainFrameId = null;
+      let sandboxFrameId = null;
+      let activeProbeSessionId = sandboxIframe ? null : sessionId;
+
+      const isTrackedSession = (sid) => sid === sessionId || attachedChildSessions.has(sid);
+
+      cdp.on('Target.attachedToTarget', async (params, sid) => {
+        if (!sandboxIframe || sid !== sessionId) return;
+        const childSid = params.sessionId;
+        const info = params.targetInfo || {};
+        if (!childSid) return;
+        if (info.type === 'iframe' || info.type === 'page') {
+          attachedChildSessions.add(childSid);
+          activeProbeSessionId = childSid;
+          try {
+            await cdp.send('Runtime.enable', {}, childSid);
+            await cdp.send('Log.enable', {}, childSid);
+            await cdp.send('Network.enable', {}, childSid);
+            await cdp.send('Page.enable', {}, childSid);
+            await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: WEBGL_SMOKE_PROBE_SCRIPT }, childSid);
+          } catch {
+            // Child session may close during navigation
+          }
+          if (params.waitingForDebugger) {
+            try {
+              await cdp.send('Runtime.runIfWaitingForDebugger', {}, childSid);
+            } catch {
+              // Ignore
+            }
+          }
+        } else if (params.waitingForDebugger) {
+          try {
+            await cdp.send('Runtime.runIfWaitingForDebugger', {}, childSid);
+          } catch {
+            // Ignore
+          }
+        }
+      });
+
+      if (sandboxIframe) {
+        await cdp.send('Target.setAutoAttach', {
+          autoAttach: true,
+          waitForDebuggerOnStart: true,
+          flatten: true,
+        }, sessionId);
+      }
+
+      cdp.on('Runtime.executionContextCreated', (params, sid) => {
+        if (!isTrackedSession(sid)) return;
+        const ctx = params.context || {};
+        const fid = ctx.auxData?.frameId;
+        if (fid && ctx.auxData?.isDefault && typeof ctx.id === 'number') {
+          frameContexts.set(fid, ctx.id);
+        }
+      });
+      cdp.on('Runtime.executionContextDestroyed', (params, sid) => {
+        if (!isTrackedSession(sid)) return;
+        const destroyedId = params.executionContextId;
+        for (const [fid, cid] of frameContexts.entries()) {
+          if (cid === destroyedId) frameContexts.delete(fid);
+        }
+      });
+      cdp.on('Page.frameAttached', (params, sid) => {
+        if (sid !== sessionId || !sandboxIframe) return;
+        if (params.frameId && params.parentFrameId && params.parentFrameId === mainFrameId && !sandboxFrameId) {
+          sandboxFrameId = params.frameId;
+        }
+      });
+
+      cdp.on('Network.requestWillBeSent', (params, sid) => {
+        if (!isTrackedSession(sid) || !params.requestId) return;
+        const reqUrl = String(params.request?.url || '');
+        if (!reqUrl) return;
+        if (reqUrl.startsWith('file:')) {
+          try {
+            const parsed = new URL(reqUrl);
+            const base = safeDecodeUriFragment(path.basename(parsed.pathname || ''));
+            requestUrlLabels.set(params.requestId, base || 'file');
+          } catch {
+            requestUrlLabels.set(params.requestId, 'file');
+          }
+        } else {
+          requestUrlLabels.set(params.requestId, extractUrlPath(reqUrl));
+        }
+      });
+
+      cdp.on('Runtime.consoleAPICalled', (params, sid) => {
+        if (!isTrackedSession(sid)) return;
+        if (params.type === 'error') {
+          const text = (params.args || []).map(formatRemoteObject).filter(Boolean).join(' ');
+          const clean = sanitizeSmokeText(text || 'console.error', redactList);
+          consoleErrors.push(clean);
+          if (WEBGL_ERROR_RE.test(clean)) {
+            webglErrors.push(clean);
+          }
+        }
+      });
+
+      cdp.on('Runtime.exceptionThrown', (params, sid) => {
+        if (!isTrackedSession(sid)) return;
+        const details = params.exceptionDetails || {};
+        const desc = details.exception?.description || details.text || 'Uncaught exception';
+        const clean = sanitizeSmokeText(desc, redactList);
+        pageErrors.push(clean);
+        if (WEBGL_ERROR_RE.test(clean)) {
+          webglErrors.push(clean);
+        }
+      });
+
+      cdp.on('Log.entryAdded', (params, sid) => {
+        if (!isTrackedSession(sid)) return;
+        const entry = params.entry || {};
+        if (entry.level === 'error') {
+          const clean = sanitizeSmokeText(entry.text || 'browser log error', redactList);
+          if (WEBGL_ERROR_RE.test(clean)) {
+            webglErrors.push(clean);
+          }
+          // Skip redundant generic network status text already captured via Network.responseReceived
+          if (
+            entry.source === 'network' &&
+            /^Failed to load resource: the server responded with a status of \d+/i.test(clean)
+          ) {
+            return;
+          }
+          consoleErrors.push(clean);
+        }
+      });
+
+      cdp.on('Network.responseReceived', (params, sid) => {
+        if (!isTrackedSession(sid)) return;
+        const resp = params.response || {};
+        if (resp.status >= 400) {
+          const urlPath = sanitizeSmokeText(extractUrlPath(resp.url || ''), redactList);
+          const key = `${resp.status}:${urlPath}`;
+          if (!seenHttpErrorUrls.has(key)) {
+            seenHttpErrorUrls.add(key);
+            httpErrors.push({
+              urlPath,
+              status: Number(resp.status),
+              reason: sanitizeSmokeText(resp.statusText || 'HTTP error', redactList),
+            });
+          }
+        }
+      });
+
+      cdp.on('Network.loadingFailed', (params, sid) => {
+        if (!isTrackedSession(sid)) return;
+        if (params.canceled) return;
+        const label = (params.requestId && requestUrlLabels.get(params.requestId)) || params.type || 'resource';
+        httpErrors.push({
+          urlPath: sanitizeSmokeText(label, redactList),
+          status: 0,
+          reason: sanitizeSmokeText(params.errorText || 'loading failed', redactList),
+        });
+      });
+
+      const navStart = Date.now();
+      await cdp.send('Page.navigate', { url: targetUrl }, sessionId);
+
+      const resolveProbeTarget = async () => {
+        if (!sandboxIframe) return { targetSessionId: sessionId, contextId: undefined };
+        // Prefer OOPIF child session attached via Target.setAutoAttach (Chrome 159 opaque-origin iframe)
+        if (activeProbeSessionId) {
+          return { targetSessionId: activeProbeSessionId, contextId: undefined };
+        }
+        try {
+          const ft = await cdp.send('Page.getFrameTree', {}, sessionId, 3000);
+          const root = ft?.frameTree;
+          if (root?.frame?.id) mainFrameId = root.frame.id;
+          const child = root?.childFrames?.[0]?.frame;
+          if (child?.id) sandboxFrameId = child.id;
+        } catch {
+          // Ignore transient navigation errors
+        }
+        const ctxId = sandboxFrameId ? frameContexts.get(sandboxFrameId) : undefined;
+        if (ctxId !== undefined) {
+          return { targetSessionId: sessionId, contextId: ctxId };
+        }
+        return null;
+      };
+
+      const deadline = navStart + timeoutMs;
+      let loadDone = false;
+      cdp.on('Page.loadEventFired', (_, sid) => {
+        if (sid === sessionId) loadDone = true;
+      });
+
+      const overlayHiddenExpr = buildLoadingOverlayProbeExpression();
+      const probeExpr = `(() => {
+        const c = document.querySelector('canvas');
+        const overlayHidden = ${overlayHiddenExpr};
+        const rect = c ? c.getBoundingClientRect() : null;
+        const p = window.__pilot2dSmokeProbe || null;
+        const drawCalls = p ? Math.max(0, Math.trunc(Number(p.webglDrawCalls || 0))) : 0;
+        const shaderErrors = p && Array.isArray(p.shaderErrors) ? p.shaderErrors.slice(0, 50) : [];
+        let glLost = Boolean(p && p.contextLost);
+        let hasGl = drawCalls > 0;
+        if (c && drawCalls > 0) {
+          try {
+            const gl = c.getContext('webgl2') || c.getContext('webgl');
+            if (gl) {
+              hasGl = true;
+              glLost = glLost || Boolean(gl.isContextLost && gl.isContextLost());
+            }
+          } catch (e) {
+            glLost = true;
+          }
+        }
+        return {
+          hasCanvas: Boolean(c),
+          width: rect ? Math.round(rect.width) : 0,
+          height: rect ? Math.round(rect.height) : 0,
+          loadingOverlayHidden: overlayHidden,
+          webglDrawCalls: drawCalls,
+          shaderErrors,
+          hasGl,
+          glLost,
+        };
+      })()`;
+
+      const applyProbeValue = (v) => {
+        if (!v) return;
+        if (v.hasCanvas && v.width > 0 && v.height > 0) {
+          canvasFound = true;
+          canvasSize = [v.width, v.height];
+        }
+        webglDrawCalls = Math.max(webglDrawCalls, Math.max(0, Math.trunc(Number(v.webglDrawCalls || 0))));
+        loadingOverlayHidden = Boolean(v.loadingOverlayHidden);
+        if (Array.isArray(v.shaderErrors)) {
+          for (const rawErr of v.shaderErrors) {
+            const clean = sanitizeSmokeText(rawErr, redactList);
+            if (clean && !seenShaderErrors.has(clean)) {
+              seenShaderErrors.add(clean);
+              webglErrors.push(clean);
+            }
+          }
+        }
+        if (v.glLost && !glLostRecorded) {
+          glLostRecorded = true;
+          webglErrors.push('WebGL context lost');
+        }
+      };
+
+      let ready = false;
+      while (Date.now() < deadline) {
+        try {
+          const target = await resolveProbeTarget();
+          if (!target) {
+            await delay(150);
+            continue;
+          }
+          const evalRes = await cdp.send(
+            'Runtime.evaluate',
+            {
+              expression: probeExpr,
+              returnByValue: true,
+              ...(target.contextId !== undefined ? { contextId: target.contextId } : {}),
+            },
+            target.targetSessionId,
+            5000,
+          );
+          const v = evalRes?.result?.value;
+          applyProbeValue(v);
+          if (canvasFound && webglDrawCalls > 0 && loadingOverlayHidden) {
+            ready = true;
+            bootMs = Math.max(0, Date.now() - navStart);
+            break;
+          }
+          // Fast-exit on broken non-canvas HTML pages once load completes and errors fired
+          if (loadDone && !v?.hasCanvas && (pageErrors.length > 0 || consoleErrors.length > 0) && Date.now() - navStart >= 600) {
+            bootMs = Math.max(0, Date.now() - navStart);
+            break;
+          }
+        } catch {
+          // Page may still be navigating
+        }
+        await delay(250);
+      }
+
+      if (!ready && bootMs === 0) {
+        bootMs = Math.max(0, Date.now() - navStart);
+        if (!canvasFound) {
+          warnings.push('No visible <canvas> element became ready before timeout.');
+        } else {
+          if (webglDrawCalls <= 0) {
+            warnings.push('No WebGL draw calls were observed before timeout.');
+          }
+          if (!loadingOverlayHidden) {
+            warnings.push('Loading overlay (#status / [data-pilot2d-status] / #status-progress / [role="status"]) did not hide before timeout.');
+          }
+        }
+      }
+
+      if (settleMs > 0) {
+        await delay(settleMs);
+      }
+
+      try {
+        const target = await resolveProbeTarget();
+        if (target) {
+          const finalEval = await cdp.send(
+            'Runtime.evaluate',
+            {
+              expression: probeExpr,
+              returnByValue: true,
+              ...(target.contextId !== undefined ? { contextId: target.contextId } : {}),
+            },
+            target.targetSessionId,
+            5000,
+          );
+          applyProbeValue(finalEval?.result?.value);
+        }
+      } catch {
+        // Keep previously collected probe state
+      }
+
+      const shot = await cdp.send('Page.captureScreenshot', { format: 'png' }, sessionId, 15_000);
+      if (shot?.data) {
+        pngBuffer = Buffer.from(shot.data, 'base64');
+      }
+    }
+  } finally {
+    if (cdp) {
+      cdp.close();
+    }
+    if (chromeProc) {
+      await terminateProcessCleanly(chromeProc);
+    }
+    try {
+      fs.rmSync(tmpProfile, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup
+    }
+    if (serverHandle) {
+      await serverHandle.close();
+    }
+  }
+
+  let screenshotFile = null;
+  let frameStats = {
+    nonBlank: false,
+    luminanceMean: 0,
+    luminanceStdDev: 0,
+    uniqueColorSample: 0,
+  };
+
+  if (pngBuffer && Buffer.isBuffer(pngBuffer) && pngBuffer.length > 0) {
+    writeFileContained(safeOutDir, SMOKE_SCREENSHOT_FILE, pngBuffer);
+    screenshotFile = SMOKE_SCREENSHOT_FILE;
+    const decoded = decodePng(pngBuffer);
+    frameStats = analyzeFrameLuminance(decoded);
+  }
+
+  const ok =
+    canvasFound &&
+    webglDrawCalls > 0 &&
+    loadingOverlayHidden &&
+    frameStats.nonBlank &&
+    consoleErrors.length === 0 &&
+    pageErrors.length === 0 &&
+    webglErrors.length === 0 &&
+    httpErrors.length === 0;
+
+  const report = {
+    $schema: WEB_SMOKE_REPORT_SCHEMA_URI,
+    schemaVersion: 1,
+    createdAt: new Date().toISOString(),
+    ok,
+    mode,
+    targetDirName: sanitizeSmokeText(targetDirName, redactList),
+    chromeVersion: chromeInfo.version ? sanitizeSmokeText(chromeInfo.version, redactList) : null,
+    bootMs: Math.round(bootMs),
+    settleMs,
+    canvasFound,
+    canvasSize,
+    webglDrawCalls,
+    loadingOverlayHidden,
+    coopCoep: mode === 'http' ? Boolean(coopCoep) : false,
+    screenshotFile,
+    nonBlank: frameStats.nonBlank,
+    luminanceStdDev: frameStats.luminanceStdDev,
+    luminanceMean: frameStats.luminanceMean,
+    uniqueColorSample: frameStats.uniqueColorSample,
+    consoleErrors: consoleErrors.slice(0, 200),
+    pageErrors: pageErrors.slice(0, 200),
+    webglErrors: webglErrors.slice(0, 200),
+    httpErrors: httpErrors.slice(0, 200),
+    warnings: warnings.slice(0, 200),
+  };
+
+  const validation = validateWebSmokeReport(report);
+  if (!validation.ok) {
+    throw new Pilot2DError(
+      `Generated web-smoke-report.json failed schema validation: ${validation.errors.map((e) => `${e.path}: ${e.message}`).join('; ')}`,
+      2,
+      'INVALID_WEB_SMOKE_REPORT',
+    );
+  }
+
+  writeFileContained(safeOutDir, SMOKE_REPORT_FILE, JSON.stringify(report, null, 2) + '\n', 'utf8');
+
+  return {
+    ...report,
+    ...(sandboxIframe ? { sandboxIframe: true } : {}),
+    reportFile: SMOKE_REPORT_FILE,
+    exitCode: ok ? 0 : 1,
+  };
+}

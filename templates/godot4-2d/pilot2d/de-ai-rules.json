@@ -1,0 +1,33 @@
+{
+  "$schema": "pilot2d://schemas/de-ai-rules/v1",
+  "schemaVersion": 1,
+  "extendsBuiltin": true,
+  "bannedTerms": [],
+  "bannedRegexes": [],
+  "allowlist": [],
+  "scanGlobs": [
+    "data/**/*.json",
+    "scripts/**/*.gd",
+    "scenes/**/*.tscn",
+    "project.godot"
+  ],
+  "ignoreGlobs": [
+    "pilot2d/**",
+    "tests/**",
+    "docs/**",
+    "addons/pilot2d_runtime/**",
+    ".git/**",
+    ".godot/**"
+  ],
+  "structuralRules": {
+    "chainedMiddleDots": {
+      "enabled": true,
+      "maxChainedDots": 2
+    },
+    "metaParenthetical": {
+      "enabled": true,
+      "minCjkChars": 24,
+      "minAsciiChars": 72
+    }
+  }
+}

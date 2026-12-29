@@ -1,0 +1,46 @@
+{
+  "$schema": "pilot2d://schemas/art-bible/v1",
+  "project": "pilot2d-demo",
+  "style": "engraving-dual-accent",
+  "resolution": { "width": 1920, "height": 1080 },
+  "colorMode": "monochrome-accent",
+  "baseTones": {
+    "dark": "#101218",
+    "midDark": "#242833",
+    "midLight": "#B9B2A2",
+    "light": "#EBE4D6"
+  },
+  "accents": [
+    {
+      "id": "primary_signal",
+      "hex": "#C82838",
+      "secondaryHex": "#EC4858",
+      "hueRangeDeg": [344, 14],
+      "role": "interactive_marker",
+      "maxFrameCoveragePct": 12
+    },
+    {
+      "id": "key_light",
+      "hex": "#E0A838",
+      "secondaryHex": "#A87420",
+      "hueRangeDeg": [28, 52],
+      "role": "lamp_and_dial_accent",
+      "maxFrameCoveragePct": 22
+    }
+  ],
+  "paletteGate": {
+    "maxDeltaE": 18,
+    "minCompliantPixelRatio": 0.92,
+    "forbiddenUnauthorizedChromaMaxPct": 3.0
+  },
+  "valueHierarchy": {
+    "backgroundLumaRange": [0.04, 0.45],
+    "interactiveRoiMinContrastRatio": 3.5,
+    "uiTextMinContrastRatio": 7.0
+  },
+  "normalMapDefaults": {
+    "convention": "opengl",
+    "sdfBevelPx": 6,
+    "microReliefWeight": 0.35
+  }
+}

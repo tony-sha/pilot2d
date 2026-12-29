@@ -1,0 +1,23 @@
+{
+  "$schema": "pilot2d://schemas/gate/v1",
+  "name": "stylized-noir-demo-gate",
+  "runtime": {
+    "minAvgFps": 55,
+    "min1PctLowFps": 45,
+    "maxRuntimeErrors": 0,
+    "maxStartupMs": 3000,
+    "maxDrawCalls": 250
+  },
+  "visual": {
+    "nonBlankMinVariance": 12.0,
+    "paletteMinCompliantRatio": 0.92,
+    "maxUnauthorizedChromaPct": 3.0,
+    "roiMinContrastRatio": 3.5,
+    "timelineSwitchMinDiffRatio": 0.08
+  },
+  "outputs": {
+    "contactSheet": true,
+    "htmlReport": true,
+    "videoClipSec": 15
+  }
+}

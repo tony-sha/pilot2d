@@ -1,0 +1,54 @@
+{
+  "name": "pilot2d",
+  "version": "0.1.0",
+  "description": "Zero-dependency AI-agent-native 2D stylized game asset pipeline, visual aesthetics gate, and Godot 4 deterministic playtest CLI.",
+  "type": "module",
+  "license": "MIT",
+  "author": "tony-sha",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tony-sha/pilot2d.git"
+  },
+  "homepage": "https://github.com/tony-sha/pilot2d#readme",
+  "bugs": {
+    "url": "https://github.com/tony-sha/pilot2d/issues"
+  },
+  "keywords": [
+    "godot",
+    "godot4",
+    "2d",
+    "gamedev",
+    "sprites",
+    "animation",
+    "chroma-key",
+    "matting",
+    "oklab",
+    "normal-map",
+    "ai-agent",
+    "cli",
+    "zero-dependencies",
+    "webgl2"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "pilot2d": "bin/pilot2d.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "templates/",
+    "examples/",
+    "README.md",
+    "README.zh-CN.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "pilot2d": "node bin/pilot2d.mjs"
+  },
+  "dependencies": {},
+  "devDependencies": {}
+}

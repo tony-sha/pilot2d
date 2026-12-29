@@ -1,0 +1,29 @@
+{
+  "$schema": "pilot2d://schemas/art-gen-spec/v1",
+  "schemaVersion": 1,
+  "assetId": "character_anim_strip",
+  "mode": "style-txt2img",
+  "modelProfile": "sdxl-ipadapter",
+  "prompt": "horizontal 4-frame 2d combat action sprite strip of a single stylized fighter, uniform solid #FF00FF magenta chroma background, consistent character height and proportions across every frame, aligned horizontal ground baseline, clear keyframe progression from idle anticipation to windup to sweeping strike to recovery, crisp hand-inked silhouette, zero frame borders or grid lines, zero drop shadows",
+  "negativePrompt": "text, watermark, UI elements, grid lines, frame borders, inconsistent scale, cropped feet, extra limbs, background scenery, floor texture, cast shadow, photorealistic, 3d render, gradient background, noise",
+  "resolution": {
+    "width": 1024,
+    "height": 256
+  },
+  "seed": 4401,
+  "candidates": 4,
+  "steps": 28,
+  "cfg": 6.5,
+  "styleRef": "refs/character-style-keyframe.png",
+  "styleWeight": 0.85,
+  "postPrep": {
+    "enabled": true,
+    "matte": "chroma",
+    "keyColor": "#FF00FF",
+    "normalY": "opengl",
+    "godotTres": false,
+    "resRoot": "res://assets/sprites",
+    "dither": false,
+    "artBible": "pilot2d/demo-art-bible.json"
+  }
+}

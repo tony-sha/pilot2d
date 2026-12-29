@@ -1,0 +1,28 @@
+{
+  "$schema": "pilot2d://schemas/art-gen-spec/v1",
+  "schemaVersion": 1,
+  "assetId": "scene_style_lock",
+  "mode": "style-txt2img",
+  "modelProfile": "sdxl-ipadapter",
+  "prompt": "wide 2d stylized game environment backdrop, hand-engraved architectural linework, layered foreground midground background depth, strong value hierarchy, restrained palette with subtle key lighting",
+  "negativePrompt": "photorealistic, 3d octane render, oversaturated neon, lens flare, text, watermark, UI elements, messy clutter, low contrast",
+  "resolution": {
+    "width": 1920,
+    "height": 1080
+  },
+  "seed": 4202,
+  "candidates": 4,
+  "steps": 30,
+  "cfg": 6.5,
+  "styleRef": "refs/style-keyframe.png",
+  "styleWeight": 0.78,
+  "postPrep": {
+    "enabled": true,
+    "matte": "none",
+    "normalY": "opengl",
+    "godotTres": false,
+    "resRoot": "res://assets/backgrounds",
+    "dither": false,
+    "artBible": "pilot2d/demo-art-bible.json"
+  }
+}

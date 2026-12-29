@@ -1,0 +1,69 @@
+{
+  "$schema": "pilot2d://schemas/replay/v1",
+  "name": "pilot2d-demo-6cp",
+  "seed": 1001,
+  "resolution": [1920, 1080],
+  "fixedFps": 60,
+  "checkpoints": [
+    {
+      "id": "cp1_title",
+      "launchArgs": ["--scene=title", "--seed=1001"],
+      "waitFrames": 12,
+      "capture": "01-title.png",
+      "assert": { "nonBlank": true, "zeroErrors": true }
+    },
+    {
+      "id": "cp2_stage_a",
+      "launchArgs": ["--scene=stage_a", "--seed=1001"],
+      "waitFrames": 16,
+      "roiCheck": [
+        { "id": "focal_beacon", "rectNorm": [0.39, 0.20, 0.22, 0.56] },
+        { "id": "floor_marker", "rectNorm": [0.14, 0.72, 0.36, 0.16] }
+      ],
+      "capture": "02-stage-a.png",
+      "assert": { "nonBlank": true, "zeroErrors": true, "paletteCheck": true }
+    },
+    {
+      "id": "cp3_stage_b_switch",
+      "continueFrom": "cp2_stage_a",
+      "actions": [
+        { "type": "key", "key": "Tab" },
+        { "type": "waitFrames", "frames": 24 }
+      ],
+      "capture": "03-stage-b.png",
+      "assert": {
+        "nonBlank": true,
+        "zeroErrors": true,
+        "frameDiffFrom": "cp2_stage_a",
+        "minDiffRatio": 0.08,
+        "paletteCheck": true
+      }
+    },
+    {
+      "id": "cp4_closeup",
+      "launchArgs": ["--scene=closeup", "--seed=1001"],
+      "waitFrames": 12,
+      "capture": "04-closeup.png",
+      "assert": { "nonBlank": true, "zeroErrors": true, "paletteCheck": true }
+    },
+    {
+      "id": "cp5_board",
+      "launchArgs": ["--scene=board", "--seed=1001"],
+      "waitFrames": 12,
+      "capture": "05-board.png",
+      "assert": { "nonBlank": true, "zeroErrors": true }
+    },
+    {
+      "id": "cp6_solved",
+      "launchArgs": ["--scene=solved", "--seed=1001"],
+      "waitFrames": 20,
+      "capture": "06-solved.png",
+      "assert": {
+        "nonBlank": true,
+        "zeroErrors": true,
+        "frameDiffFrom": "cp5_board",
+        "minDiffRatio": 0.05
+      }
+    }
+  ]
+}

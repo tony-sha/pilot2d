@@ -1,0 +1,58 @@
+{
+  "$schema": "pilot2d://schemas/anim-rig/v1",
+  "name": "hero",
+  "resRoot": "res://assets/sprites",
+  "pivot": "bottom-center",
+  "alignMode": "preserve-cell",
+  "padding": 4,
+  "clips": {
+    "idle": {
+      "input": "hero/idle",
+      "fps": 6,
+      "loop": true,
+      "role": "idle"
+    },
+    "run": {
+      "input": "hero/run",
+      "fps": 12,
+      "loop": true,
+      "role": "locomotion"
+    },
+    "slash": {
+      "input": "hero/slash",
+      "fps": 14,
+      "loop": false,
+      "role": "attack",
+      "autoHitFlash": true,
+      "autoSmear": {
+        "enabled": true,
+        "insertAfterFrame": 1,
+        "direction": "right",
+        "streakPx": 22,
+        "trailAlpha": 0.65,
+        "arcTint": "#80E8FF",
+        "emitInbetween": true,
+        "remapIndices": true
+      },
+      "phases": {
+        "windupFrames": [0],
+        "activeFrames": [1, 2],
+        "recoveryFrames": [3]
+      },
+      "cancelWindows": [
+        { "fromFrame": 2, "toFrame": 3, "allowActions": ["parry", "run"] }
+      ],
+      "hitboxes": [
+        { "frame": 2, "rect": [128, 72, 118, 96], "damage": 28, "knockback": [180, -40], "hitstopFrames": 4 }
+      ],
+      "hitstopFrames": 4
+    },
+    "parry": {
+      "input": "hero/parry",
+      "fps": 10,
+      "loop": false,
+      "role": "defense",
+      "autoHitFlash": true
+    }
+  }
+}

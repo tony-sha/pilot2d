@@ -1,0 +1,29 @@
+{
+  "$schema": "pilot2d://schemas/art-gen-spec/v1",
+  "schemaVersion": 1,
+  "assetId": "portrait_style_lock",
+  "mode": "portrait-cutout",
+  "modelProfile": "sdxl-ipadapter",
+  "prompt": "editorial ink and gouache stylized half-body character portrait, crisp contour lines, expressive neutral pose, clean silhouette, flat neutral studio backdrop, high readability",
+  "negativePrompt": "photorealistic, 3d render, glossy plastic, blurry edges, cropped head, text, watermark, signature, extra limbs, noisy background",
+  "resolution": {
+    "width": 1024,
+    "height": 1024
+  },
+  "seed": 4201,
+  "candidates": 4,
+  "steps": 28,
+  "cfg": 6.5,
+  "styleRef": "refs/style-keyframe.png",
+  "styleWeight": 0.72,
+  "cutoutBackend": "rmbg",
+  "postPrep": {
+    "enabled": true,
+    "matte": "none",
+    "normalY": "opengl",
+    "godotTres": true,
+    "resRoot": "res://assets/portraits",
+    "dither": false,
+    "artBible": "pilot2d/demo-art-bible.json"
+  }
+}

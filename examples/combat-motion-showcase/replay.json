@@ -1,0 +1,49 @@
+{
+  "$schema": "pilot2d://schemas/replay/v2",
+  "schemaVersion": 2,
+  "name": "combat-motion-showcase-replay",
+  "seed": 42,
+  "resolution": [1280, 720],
+  "fixedPhysicsFps": 60,
+  "warmupFrames": 8,
+  "checkpoints": [
+    {
+      "id": "idle_ready",
+      "waitFrames": 10,
+      "capture": "01_idle.png",
+      "assert": {
+        "nonBlank": true,
+        "zeroErrors": true
+      }
+    },
+    {
+      "id": "combat_combo",
+      "continueFrom": "idle_ready",
+      "inputTape": [
+        { "frame": 0, "holdKeys": ["D"] },
+        { "frame": 16, "holdKeys": [], "pressKeys": ["J"] },
+        { "frame": 34, "pressKeys": ["K"] },
+        { "frame": 48, "pressKeys": ["J"] },
+        { "frame": 72, "holdKeys": [] }
+      ],
+      "filmstrips": [
+        {
+          "id": "slash_combo",
+          "output": "action-filmstrip.png",
+          "startFrame": 12,
+          "endFrame": 72,
+          "stepFrames": 4,
+          "maxFrames": 16,
+          "annotate": true
+        }
+      ],
+      "capture": "02_combo.png",
+      "assert": {
+        "nonBlank": true,
+        "zeroErrors": true,
+        "frameDiffFrom": "idle_ready",
+        "minDiffRatio": 0.02
+      }
+    }
+  ]
+}

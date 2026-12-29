@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [20, 22]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Verify zero runtime dependencies
+        run: node -e "const pkg = JSON.parse(require('node:fs').readFileSync('package.json','utf8')); if (Object.keys(pkg.dependencies || {}).length !== 0) { console.error('Runtime dependencies must be empty'); process.exit(1); }"
+
+      - name: Run offline test suite
+        run: env -u PILOT2D_ALLOW_LOCAL_GUI npm test
+
+      - name: Verify clean npm tarball
+        run: npm pack --dry-run

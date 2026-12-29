@@ -1,0 +1,42 @@
+{
+  "$schema": "pilot2d://schemas/replay/v1",
+  "name": "stylized-noir-demo-replay",
+  "seed": 1001,
+  "resolution": [1920, 1080],
+  "fixedFps": 60,
+  "checkpoints": [
+    {
+      "id": "cp1_title",
+      "launchArgs": ["--scene=title", "--seed=1001"],
+      "waitFrames": 15,
+      "capture": "01-title.png",
+      "assert": { "nonBlank": true, "zeroErrors": true }
+    },
+    {
+      "id": "cp2_hallway_a",
+      "launchArgs": ["--scene=hallway_a", "--seed=1001"],
+      "waitFrames": 20,
+      "roiCheck": [
+        { "id": "beacon_a", "rectNorm": [0.35, 0.2, 0.2, 0.4] }
+      ],
+      "capture": "02-hallway-a.png",
+      "assert": { "nonBlank": true, "zeroErrors": true, "paletteCheck": true }
+    },
+    {
+      "id": "cp3_hallway_b",
+      "continueFrom": "cp2_hallway_a",
+      "actions": [
+        { "type": "key", "key": "Tab" },
+        { "type": "waitFrames", "frames": 24 }
+      ],
+      "capture": "03-hallway-b.png",
+      "assert": {
+        "nonBlank": true,
+        "zeroErrors": true,
+        "frameDiffFrom": "cp2_hallway_a",
+        "minDiffRatio": 0.08,
+        "paletteCheck": true
+      }
+    }
+  ]
+}
