@@ -416,20 +416,75 @@ test('P1-2/P1-3/P1-4/P2-3: option-injection, grandparent symlink, validate symli
 test('P2-1/P2-2: malformed WAV blockAlign/bitsPerSample and float32 NaN/Infinity fail cleanly', { skip: !HAS_FFMPEG }, () => {
   const tmp = makeTempDir('pilot2d-p7b-rw2-');
   try {
-    // P2-1a: blockAlign < channels * bytesPerSample throws Pilot2DError INVALID_WAV (no RangeError)
-    const badAlign = encodePcm16Wav(new Float64Array(128), 48000, 2);
-    badAlign.writeUInt16LE(2, 32); // stereo PCM16 needs >= 4
-    assert.throws(
-      () => decodeWavBuffer(badAlign),
-      (err) => err && err.code === 'INVALID_WAV' && err.exitCode === 2,
-    );
+    // P2-1a: strict blockAlign equality for 1ch 16-bit PCM (0, 1, 3, 4 all fail exit 2 INVALID_WAV)
+    for (const badVal of [0, 1, 3, 4]) {
+      const badAlign = encodePcm16Wav(new Float64Array(128), 48000, 1);
+      badAlign.writeUInt16LE(badVal, 32); // 1ch PCM16 requires exact blockAlign === 2
+      assert.throws(
+        () => decodeWavBuffer(badAlign),
+        (err) => err && err.code === 'INVALID_WAV' && err.exitCode === 2,
+        `expected INVALID_WAV for 1ch PCM16 blockAlign=${badVal}`,
+      );
+    }
+    const badAlignFile = encodePcm16Wav(new Float64Array(128), 48000, 1);
+    badAlignFile.writeUInt16LE(4, 32);
     const badAlignPath = path.join(tmp, 'bad_align.wav');
-    fs.writeFileSync(badAlignPath, badAlign);
+    fs.writeFileSync(badAlignPath, badAlignFile);
     const badAlignRes = runCli(['audio', 'verify', '--input', badAlignPath, '--json']);
     assert.equal(badAlignRes.status, 2);
     assert.equal(JSON.parse(badAlignRes.stdout || badAlignRes.stderr).error.code, 'INVALID_WAV');
 
-    // P2-1b: bitsPerSample not a multiple of 8
+    // P2-1b: strict blockAlign equality for 1ch 32-bit float (0, 1, 3, 5, 8 all fail exit 2 INVALID_WAV)
+    const makeFloat32Wav = (sampleCount, sampleRate, blockAlignOverride = 4, sampleFn = (i) => 0.35 * Math.sin((2 * Math.PI * 440 * i) / sampleRate)) => {
+      const dataSize = sampleCount * 4;
+      const fbuf = Buffer.alloc(44 + dataSize);
+      fbuf.write('RIFF', 0, 'ascii');
+      fbuf.writeUInt32LE(36 + dataSize, 4);
+      fbuf.write('WAVE', 8, 'ascii');
+      fbuf.write('fmt ', 12, 'ascii');
+      fbuf.writeUInt32LE(16, 16);
+      fbuf.writeUInt16LE(3, 20); // IEEE float
+      fbuf.writeUInt16LE(1, 22);
+      fbuf.writeUInt32LE(sampleRate, 24);
+      fbuf.writeUInt32LE(sampleRate * 4, 28);
+      fbuf.writeUInt16LE(blockAlignOverride, 32);
+      fbuf.writeUInt16LE(32, 34);
+      fbuf.write('data', 36, 'ascii');
+      fbuf.writeUInt32LE(dataSize, 40);
+      for (let i = 0; i < sampleCount; i += 1) {
+        fbuf.writeFloatLE(sampleFn(i), 44 + i * 4);
+      }
+      return fbuf;
+    };
+    for (const badVal of [0, 1, 3, 5, 8]) {
+      assert.throws(
+        () => decodeWavBuffer(makeFloat32Wav(128, 48000, badVal)),
+        (err) => err && err.code === 'INVALID_WAV' && err.exitCode === 2,
+        `expected INVALID_WAV for 1ch float32 blockAlign=${badVal}`,
+      );
+    }
+
+    // P2-1c: valid 16-bit PCM, 24-bit PCM, and 32-bit float WAVs decode cleanly
+    assert.equal(decodeWavBuffer(encodePcm16Wav(new Float64Array(128), 48000, 1)).bitDepth, 16);
+    const pcm24DataSize = 128 * 3;
+    const pcm24 = Buffer.alloc(44 + pcm24DataSize);
+    pcm24.write('RIFF', 0, 'ascii');
+    pcm24.writeUInt32LE(36 + pcm24DataSize, 4);
+    pcm24.write('WAVE', 8, 'ascii');
+    pcm24.write('fmt ', 12, 'ascii');
+    pcm24.writeUInt32LE(16, 16);
+    pcm24.writeUInt16LE(1, 20);
+    pcm24.writeUInt16LE(1, 22);
+    pcm24.writeUInt32LE(48000, 24);
+    pcm24.writeUInt32LE(48000 * 3, 28);
+    pcm24.writeUInt16LE(3, 32);
+    pcm24.writeUInt16LE(24, 34);
+    pcm24.write('data', 36, 'ascii');
+    pcm24.writeUInt32LE(pcm24DataSize, 40);
+    assert.equal(decodeWavBuffer(pcm24).bitDepth, 24);
+    assert.equal(decodeWavBuffer(makeFloat32Wav(128, 48000, 4)).bitDepth, 32);
+
+    // P2-1d: bitsPerSample not a multiple of 8
     const badBits = encodePcm16Wav(new Float64Array(128), 48000, 1);
     badBits.writeUInt16LE(12, 34);
     assert.throws(
@@ -440,25 +495,9 @@ test('P2-1/P2-2: malformed WAV blockAlign/bitsPerSample and float32 NaN/Infinity
     // P2-2: IEEE float32 WAV with NaN and Infinity fails exit 1 with AUDIO_NON_FINITE_SAMPLES
     const sr = 48000;
     const n = 24000;
-    const dataSize = n * 4;
-    const fbuf = Buffer.alloc(44 + dataSize);
-    fbuf.write('RIFF', 0, 'ascii');
-    fbuf.writeUInt32LE(36 + dataSize, 4);
-    fbuf.write('WAVE', 8, 'ascii');
-    fbuf.write('fmt ', 12, 'ascii');
-    fbuf.writeUInt32LE(16, 16);
-    fbuf.writeUInt16LE(3, 20); // IEEE float
-    fbuf.writeUInt16LE(1, 22);
-    fbuf.writeUInt32LE(sr, 24);
-    fbuf.writeUInt32LE(sr * 4, 28);
-    fbuf.writeUInt16LE(4, 32);
-    fbuf.writeUInt16LE(32, 34);
-    fbuf.write('data', 36, 'ascii');
-    fbuf.writeUInt32LE(dataSize, 40);
-    for (let i = 0; i < n; i += 1) {
-      const s = i === 100 ? Number.NaN : i === 200 ? Number.POSITIVE_INFINITY : 0.35 * Math.sin((2 * Math.PI * 440 * i) / sr);
-      fbuf.writeFloatLE(s, 44 + i * 4);
-    }
+    const fbuf = makeFloat32Wav(n, sr, 4, (i) =>
+      i === 100 ? Number.NaN : i === 200 ? Number.POSITIVE_INFINITY : 0.35 * Math.sin((2 * Math.PI * 440 * i) / sr),
+    );
     const decodedFloat = decodeWavBuffer(fbuf);
     assert.equal(decodedFloat.nonFiniteSampleCount, 2);
 
@@ -470,6 +509,25 @@ test('P2-1/P2-2: malformed WAV blockAlign/bitsPerSample and float32 NaN/Infinity
     assert.equal(floatReport.ok, false);
     assert.ok(floatReport.findings.some((f) => f.code === 'AUDIO_NON_FINITE_SAMPLES'));
     assert.equal(validateAudioVerifyReport(floatReport).ok, true);
+
+    // P2-2b: float32 WAV with NaN RIGHT AT the loop seam (sample 0 & N-1) must NOT report loopClickDb=-120 / passed=true
+    const seamNanBuf = makeFloat32Wav(n, sr, 4, (i) =>
+      i === 0 || i === n - 1 ? Number.NaN : 0.45 * Math.cos((2 * Math.PI * 200 * i) / n),
+    );
+    const seamNanPath = path.join(tmp, 'seam_nan.wav');
+    fs.writeFileSync(seamNanPath, seamNanBuf);
+    const seamNanDirect = computeLoopCheckMetrics(decodeWavBuffer(seamNanBuf).channelData, sr, -50);
+    assert.equal(seamNanDirect.passed, false);
+    assert.equal(seamNanDirect.loopClickDb, 0);
+
+    const seamNanRes = runCli(['audio', 'verify', '--input', seamNanPath, '--loop-check', '--json']);
+    assert.equal(seamNanRes.status, 1, seamNanRes.stdout + seamNanRes.stderr);
+    const seamNanReport = JSON.parse(seamNanRes.stdout);
+    assert.equal(seamNanReport.ok, false);
+    assert.equal(seamNanReport.loopCheck.passed, false);
+    assert.equal(seamNanReport.loopCheck.loopClickDb, 0);
+    assert.ok(seamNanReport.findings.some((f) => f.code === 'AUDIO_NON_FINITE_SAMPLES'));
+    assert.equal(validateAudioVerifyReport(seamNanReport).ok, true);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

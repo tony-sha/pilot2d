@@ -152,15 +152,15 @@ export function decodeWavBuffer(buf) {
   }
 
   const bytesPerSample = bitsPerSample / 8;
-  const minFrameBytes = bytesPerSample * channels;
-  if (blockAlign < minFrameBytes) {
+  const expectedFrameBytes = bytesPerSample * channels;
+  if (blockAlign !== expectedFrameBytes) {
     throw new Pilot2DError(
-      `Malformed WAV fmt chunk: blockAlign (${blockAlign}) < channels * bytesPerSample (${minFrameBytes})`,
+      `Malformed WAV fmt chunk: blockAlign (${blockAlign}) must equal channels * bytesPerSample (${expectedFrameBytes})`,
       2,
       'INVALID_WAV',
     );
   }
-  const frameBytes = blockAlign;
+  const frameBytes = expectedFrameBytes;
   const dataEnd = dataStart + dataSize;
   if (dataEnd > buf.length) {
     throw new Pilot2DError('Malformed WAV data chunk: exceeds buffer length', 2, 'INVALID_WAV');
@@ -180,7 +180,7 @@ export function decodeWavBuffer(buf) {
 
   for (let f = 0; f < frameCount; f += 1) {
     const framePos = dataStart + f * frameBytes;
-    if (framePos + minFrameBytes > dataEnd || framePos + minFrameBytes > buf.length) {
+    if (framePos + expectedFrameBytes > dataEnd || framePos + expectedFrameBytes > buf.length) {
       throw new Pilot2DError('Malformed WAV data chunk: sample frame exceeds buffer bounds', 2, 'INVALID_WAV');
     }
     let chSum = 0;
@@ -272,6 +272,7 @@ export function computeLoopCheckMetrics(
   channelData,
   sampleRate,
   maxLoopClickDb = DEFAULT_AUDIO_VERIFY_THRESHOLDS.maxLoopClickDb,
+  { nonFiniteSampleCount = 0 } = {},
 ) {
   const channels = Array.isArray(channelData) ? channelData : [];
   const sampleCount = channels.length > 0 ? (channels[0]?.length ?? 0) : 0;
@@ -287,36 +288,65 @@ export function computeLoopCheckMetrics(
     };
   }
 
+  let hasNonFinite = nonFiniteSampleCount > 0;
   let seamDelta = 0;
   for (let c = 0; c < channels.length; c += 1) {
     const x = channels[c];
-    const jump0 = Math.abs(x[0] - x[sampleCount - 1]);
-    const eFwd = Math.abs(x[0] - (2 * x[sampleCount - 1] - x[sampleCount - 2]));
-    const eBwd = Math.abs(x[sampleCount - 1] - (2 * x[0] - x[1]));
+    const s0 = x[0];
+    const s1 = x[1];
+    const sLast = x[sampleCount - 1];
+    const sPrev = x[sampleCount - 2];
+    if (!Number.isFinite(s0) || !Number.isFinite(s1) || !Number.isFinite(sLast) || !Number.isFinite(sPrev)) {
+      hasNonFinite = true;
+      continue;
+    }
+    const jump0 = Math.abs(s0 - sLast);
+    const eFwd = Math.abs(s0 - (2 * sLast - sPrev));
+    const eBwd = Math.abs(sLast - (2 * s0 - s1));
     const chDelta = Math.max(jump0, 0.5 * Math.max(eFwd, eBwd));
+    if (!Number.isFinite(chDelta)) {
+      hasNonFinite = true;
+      continue;
+    }
     if (chDelta > seamDelta) seamDelta = chDelta;
   }
-
-  const rawClickDb = 20 * Math.log10(Math.max(seamDelta, 1e-6));
-  const loopClickDb = roundNum(Math.max(DB_FLOOR, Math.min(0, rawClickDb)), 2);
 
   const winLen = Math.max(1, Math.min(Math.floor(sampleRate * 0.01), Math.floor(sampleCount / 4)));
   let headSumSq = 0;
   let tailSumSq = 0;
+  let headNonFinite = false;
+  let tailNonFinite = false;
   const totalWinSamples = winLen * Math.max(1, channels.length);
   for (let c = 0; c < channels.length; c += 1) {
     const x = channels[c];
     for (let i = 0; i < winLen; i += 1) {
       const hs = x[i];
       const ts = x[sampleCount - winLen + i];
-      headSumSq += hs * hs;
-      tailSumSq += ts * ts;
+      if (!Number.isFinite(hs)) {
+        headNonFinite = true;
+      } else {
+        headSumSq += hs * hs;
+      }
+      if (!Number.isFinite(ts)) {
+        tailNonFinite = true;
+      } else {
+        tailSumSq += ts * ts;
+      }
     }
   }
+  if (headNonFinite || tailNonFinite) hasNonFinite = true;
+
+  const loopClickDb = hasNonFinite
+    ? 0
+    : roundNum(Math.max(DB_FLOOR, Math.min(0, 20 * Math.log10(Math.max(seamDelta, 1e-6)))), 2);
   const headRms = Math.sqrt(headSumSq / totalWinSamples);
   const tailRms = Math.sqrt(tailSumSq / totalWinSamples);
-  const headRmsDb = roundNum(headRms > 0 ? Math.max(DB_FLOOR, Math.min(0, 20 * Math.log10(headRms))) : DB_FLOOR, 2);
-  const tailRmsDb = roundNum(tailRms > 0 ? Math.max(DB_FLOOR, Math.min(0, 20 * Math.log10(tailRms))) : DB_FLOOR, 2);
+  const headRmsDb = headNonFinite
+    ? 0
+    : roundNum(headRms > 0 ? Math.max(DB_FLOOR, Math.min(0, 20 * Math.log10(headRms))) : DB_FLOOR, 2);
+  const tailRmsDb = tailNonFinite
+    ? 0
+    : roundNum(tailRms > 0 ? Math.max(DB_FLOOR, Math.min(0, 20 * Math.log10(tailRms))) : DB_FLOOR, 2);
 
   return {
     enabled: true,
@@ -325,7 +355,7 @@ export function computeLoopCheckMetrics(
     headRmsDb,
     tailRmsDb,
     sampleCount,
-    passed: loopClickDb <= maxLoopClickDb,
+    passed: !hasNonFinite && loopClickDb <= maxLoopClickDb,
   };
 }
 
@@ -770,7 +800,9 @@ export function runAudioVerify({
 
     let fileLoopCheck;
     if (loopCheck) {
-      fileLoopCheck = computeLoopCheckMetrics(decoded.channelData, decoded.sampleRate, maxLoopClickDb);
+      fileLoopCheck = computeLoopCheckMetrics(decoded.channelData, decoded.sampleRate, maxLoopClickDb, {
+        nonFiniteSampleCount: decoded.nonFiniteSampleCount ?? 0,
+      });
       if (fileLoopCheck.sampleCount < 64) {
         addErr(
           'AUDIO_LOOP_TOO_SHORT',
