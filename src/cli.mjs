@@ -135,7 +135,7 @@ Usage:
           [--mode <frames|parts>] [--part-names <csv>] [--key-color <#RRGGBB|auto>]
           [--matte <flood|chroma|none>] [--tolerance <24>] [--feather <18>] [--clean-pockets]
           [--fps <10>] [--name <animName>] [--anchor <bottom-center|center>] [--trim-height-lock]
-          [--slice-frames <range>] [--no-loop] [--treadmill-speed <120>] [--strict-joints] [--json]
+          [--slice-frames <range>] [--no-loop] [--treadmill-speed <120>] [--facing <left|right>] [--strict-joints] [--json]
   pilot2d anim audit-motion --frames-dir <dir> --actor-boxes <boxes.json> --out <outDir>
           [--min-displacement-px <24>] [--min-internal-diff-pct <2.5>] [--fps <10>] [--json]
   pilot2d font setup [--dry-run] [--json]
@@ -236,7 +236,11 @@ function parseArgs(argv) {
       } else {
         const key = token.slice(2);
         const next = argv[i + 1];
-        if (
+        if (key === 'prompt' && next !== undefined) {
+          // Always consume the next token as --prompt value so leading-dash inputs reach validateSfxPrompt
+          recordFlag(key, next);
+          i += 2;
+        } else if (
           key === 'json' ||
           key === 'yes' ||
           key === 'dry-run' ||
@@ -659,6 +663,7 @@ export async function runCli(argv) {
       const loop = !flags.get('no-loop');
       const treadmillSpeed = parseFloatFlag(flags, 'treadmill-speed', 0, 2000) ?? 120;
       const strictJoints = Boolean(flags.get('strict-joints'));
+      const facing = flags.has('facing') ? requireFlag(flags, 'facing') : 'left';
 
       const res = ingestSpriteSheet({
         inPath,
@@ -679,6 +684,7 @@ export async function runCli(argv) {
         loop,
         treadmillSpeed,
         strictJoints,
+        facing,
       });
       emit(res.report, asJson, (r) => {
         if (r.mode === 'parts') {

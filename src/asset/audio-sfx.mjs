@@ -557,6 +557,14 @@ export function runAudioSfx({
       verifiedFiles.push({
         file: name,
         ok: vRes.ok,
+        ...(entry
+          ? {
+              durationSec: entry.durationSec,
+              peakDbfs: entry.peakDbfs,
+              truePeakDbfs: entry.truePeakDbfs,
+              clippedSampleRatio: entry.clippedSampleRatio,
+            }
+          : {}),
         errors,
       });
       if (vRes.ok) {

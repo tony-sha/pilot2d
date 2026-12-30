@@ -25,6 +25,7 @@ import { applyMatte, normalizeKeyColorHex } from '../imaging/matte.mjs';
 import { encodeApng } from '../imaging/apng.mjs';
 import { formatSpriteFramesTres, validateAnimSlug } from './anim.mjs';
 import {
+  ALLOWED_PART_FACINGS,
   ALLOWED_SHEET_ANCHORS,
   ALLOWED_SHEET_EXTENSIONS,
   ALLOWED_SHEET_MATTES,
@@ -746,8 +747,9 @@ function getPartOpaqueBounds(entry) {
   };
 }
 
-function resolveSocketForPart(partName, anchorPlaced, placedByName, genericIdx) {
+function resolveSocketForPart(partName, anchorPlaced, placedByName, genericIdx, facing = 'left') {
   const lower = partName.toLowerCase();
+  const dir = facing === 'right' ? 1 : -1;
   const aB = anchorPlaced.bounds;
   const aLeft = anchorPlaced.worldX + aB.minX;
   const aRight = anchorPlaced.worldX + aB.maxX;
@@ -774,23 +776,23 @@ function resolveSocketForPart(partName, anchorPlaced, placedByName, genericIdx) 
   if (/(?:^|[_-])(?:head|neck|helmet|crest|jaw)(?:[_-]|$)|head/.test(lower)) {
     return {
       parent: anchorPlaced,
-      sx: aCx - aB.w * 0.28,
+      sx: aCx + dir * aB.w * 0.28,
       sy: aTop + aB.h * 0.16,
       z: 30,
       priority: 1,
     };
   }
   if (/leg[_-]?fl|fore[_-]?l/.test(lower)) {
-    return { parent: anchorPlaced, sx: aCx - aB.w * 0.20, sy: aBot - aB.h * 0.16, z: 26, priority: 2 };
+    return { parent: anchorPlaced, sx: aCx + dir * aB.w * 0.20, sy: aBot - aB.h * 0.16, z: 26, priority: 2 };
   }
   if (/leg[_-]?fr|fore[_-]?r/.test(lower)) {
-    return { parent: anchorPlaced, sx: aCx - aB.w * 0.36, sy: aBot - aB.h * 0.14, z: 12, priority: 6 };
+    return { parent: anchorPlaced, sx: aCx + dir * aB.w * 0.36, sy: aBot - aB.h * 0.14, z: 12, priority: 6 };
   }
   if (/leg[_-]?bl|hind[_-]?l/.test(lower)) {
-    return { parent: anchorPlaced, sx: aCx + aB.w * 0.34, sy: aBot - aB.h * 0.16, z: 8, priority: 3 };
+    return { parent: anchorPlaced, sx: aCx - dir * aB.w * 0.34, sy: aBot - aB.h * 0.16, z: 8, priority: 3 };
   }
   if (/leg[_-]?br|hind[_-]?r/.test(lower)) {
-    return { parent: anchorPlaced, sx: aCx + aB.w * 0.18, sy: aBot - aB.h * 0.14, z: 22, priority: 7 };
+    return { parent: anchorPlaced, sx: aCx - dir * aB.w * 0.18, sy: aBot - aB.h * 0.14, z: 22, priority: 7 };
   }
   if (/arm[_-]?l/.test(lower)) {
     return { parent: anchorPlaced, sx: aLeft + aB.w * 0.16, sy: aTop + aB.h * 0.28, z: 28, priority: 2 };
@@ -810,16 +812,30 @@ function resolveSocketForPart(partName, anchorPlaced, placedByName, genericIdx) 
       const pB = parent.bounds;
       return {
         parent,
-        sx: parent.worldX + pB.maxX - pB.w * 0.12,
+        sx: facing === 'right'
+          ? parent.worldX + pB.minX + pB.w * 0.12
+          : parent.worldX + pB.maxX - pB.w * 0.12,
         sy: parent.worldY + pB.minY + pB.h * 0.50,
         z: 7,
         priority: 5,
       };
     }
-    return { parent: anchorPlaced, sx: aRight - aB.w * 0.10, sy: aCy, z: 7, priority: 5 };
+    return {
+      parent: anchorPlaced,
+      sx: facing === 'right' ? aLeft + aB.w * 0.10 : aRight - aB.w * 0.10,
+      sy: aCy,
+      z: 7,
+      priority: 5,
+    };
   }
   if (/tail/.test(lower)) {
-    return { parent: anchorPlaced, sx: aRight - aB.w * 0.12, sy: aCy, z: 6, priority: 4 };
+    return {
+      parent: anchorPlaced,
+      sx: facing === 'right' ? aLeft + aB.w * 0.12 : aRight - aB.w * 0.12,
+      sy: aCy,
+      z: 6,
+      priority: 4,
+    };
   }
   if (/(?:^|[_-])(?:leg|limb)(?:[_-]|$)|leg|limb/.test(lower)) {
     const offset = ((genericIdx % 3) - 1) * aB.w * 0.26;
@@ -839,7 +855,7 @@ function resolveSocketForPart(partName, anchorPlaced, placedByName, genericIdx) 
  *   - Left panel: ASSEMBLED REST POSE anchored on `torso` (or largest central part)
  *   - Right panel: 200% JOINT ZOOM (up to 4 joints, gap warnings prioritized)
  */
-function drawPartsRigPreview(partEntries, name) {
+function drawPartsRigPreview(partEntries, name, facing = 'left') {
   const width = 1040;
   const height = 560;
   const headerH = 48;
@@ -880,9 +896,13 @@ function drawPartsRigPreview(partEntries, name) {
   const joints = [];
   let genericIdx = 0;
   for (const item of siblings) {
-    const sock = resolveSocketForPart(item.entry.name, anchorPlaced, placedByName, genericIdx);
+    const sock = resolveSocketForPart(item.entry.name, anchorPlaced, placedByName, genericIdx, facing);
     genericIdx += 1;
-    const worldX = sock.sx - item.entry.pivotPx[0];
+    const isTail = /tail/.test(item.entry.name.toLowerCase());
+    const pivotX = facing === 'right' && isTail
+      ? Math.max(0, item.entry.image.width - 1 - item.entry.pivotPx[0])
+      : item.entry.pivotPx[0];
+    const worldX = sock.sx - pivotX;
     const worldY = sock.sy - item.entry.pivotPx[1];
     const placed = {
       entry: item.entry,
@@ -1147,7 +1167,7 @@ function drawPartsRigPreview(partEntries, name) {
   fillRect(canvas, 0, fy, width, footerH, [10, 13, 19, 255]);
   drawText(
     canvas,
-    `ANCHOR: ${anchorItem.entry.name.toUpperCase()}  |  PIVOT CHECK RADIUS: ${checkRadius}PX  |  ALPHA>=${alphaSolid}  |  ZOOM: ${zoomScale.toFixed(1)}X`,
+    `ANCHOR: ${anchorItem.entry.name.toUpperCase()}  |  FACING: ${facing.toUpperCase()}  |  RADIUS: ${checkRadius}PX  |  ALPHA>=${alphaSolid}  |  ZOOM: ${zoomScale.toFixed(1)}X`,
     16,
     fy + 8,
     [148, 163, 184, 255],
@@ -1190,10 +1210,18 @@ export function ingestSpriteSheet({
   loop = true,
   treadmillSpeed = 120,
   strictJoints = false,
+  facing = 'left',
 } = {}) {
   if (!ALLOWED_SHEET_MODES.includes(mode)) {
     throw new Pilot2DError(
       `Invalid --mode "${mode}". Expected: ${ALLOWED_SHEET_MODES.join(', ')}`,
+      2,
+      'USAGE_ERROR',
+    );
+  }
+  if (!ALLOWED_PART_FACINGS.includes(facing)) {
+    throw new Pilot2DError(
+      `Invalid --facing "${facing}". Expected: ${ALLOWED_PART_FACINGS.join(', ')}`,
       2,
       'USAGE_ERROR',
     );
@@ -1358,7 +1386,7 @@ export function ingestSpriteSheet({
     const contactSheet = drawPartsContactSheet(partEntries, safeName);
     writeFileContained(safeOutDir, PARTS_CONTACT_SHEET_FILE, encodePng(contactSheet));
 
-    const rigPreviewResult = drawPartsRigPreview(partEntries, safeName);
+    const rigPreviewResult = drawPartsRigPreview(partEntries, safeName, facing);
     writeFileContained(safeOutDir, PARTS_RIG_PREVIEW_FILE, encodePng(rigPreviewResult.image));
     const jointPreview = rigPreviewResult.jointPreview;
     const ok = strictJoints ? jointPreview.gapCount === 0 : true;
@@ -1366,10 +1394,12 @@ export function ingestSpriteSheet({
     const manifest = {
       name: safeName,
       mode: 'parts',
+      facing,
       partCount: partRecords.length,
       parts: partRecords,
       contactSheet: PARTS_CONTACT_SHEET_FILE,
       rigPreview: PARTS_RIG_PREVIEW_FILE,
+      jointPreview,
     };
     writeFileContained(safeOutDir, PARTS_MANIFEST_FILE, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
 
@@ -1379,6 +1409,7 @@ export function ingestSpriteSheet({
       createdAt: new Date().toISOString(),
       ok,
       mode: 'parts',
+      facing,
       name: safeName,
       sourceExt,
       decodeBackend,

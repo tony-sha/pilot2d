@@ -39,7 +39,15 @@ const REPORT_TOP_KEYS = new Set([
 ]);
 
 const EARSHOT_INFO_KEYS = new Set(['installed', 'binary', 'source', 'location']);
-const VERIFIED_FILE_KEYS = new Set(['file', 'ok', 'errors']);
+const VERIFIED_FILE_KEYS = new Set([
+  'file',
+  'ok',
+  'durationSec',
+  'peakDbfs',
+  'truePeakDbfs',
+  'clippedSampleRatio',
+  'errors',
+]);
 const FINDING_KEYS = new Set(['code', 'file', 'message']);
 const SUMMARY_KEYS = new Set([
   'generatedCount',
@@ -162,6 +170,18 @@ export function validateAudioSfxReport(data) {
       }
       if (typeof entry.ok !== 'boolean') {
         c.add(joinPointer(ptr, 'ok'), 'Expected boolean');
+      }
+      if (entry.durationSec !== undefined) {
+        checkNumberRange(entry.durationSec, joinPointer(ptr, 'durationSec'), c, { min: 0 });
+      }
+      if (entry.peakDbfs !== undefined) {
+        checkNumberRange(entry.peakDbfs, joinPointer(ptr, 'peakDbfs'), c, { min: -160, max: 24 });
+      }
+      if (entry.truePeakDbfs !== undefined) {
+        checkNumberRange(entry.truePeakDbfs, joinPointer(ptr, 'truePeakDbfs'), c, { min: -160, max: 24 });
+      }
+      if (entry.clippedSampleRatio !== undefined) {
+        checkNumberRange(entry.clippedSampleRatio, joinPointer(ptr, 'clippedSampleRatio'), c, { min: 0, max: 1 });
       }
       if (!Array.isArray(entry.errors)) {
         c.add(joinPointer(ptr, 'errors'), 'Expected array of error codes');

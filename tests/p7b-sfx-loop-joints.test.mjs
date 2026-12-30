@@ -564,7 +564,7 @@ test('Q2a: seamless phase-aligned WAV passes --loop-check; hard-truncated & slop
     // Check pure-Node math directly
     const decodedSeamless = decodeWavBuffer(fs.readFileSync(seamlessPath));
     const directMetrics = computeLoopCheckMetrics(decodedSeamless.channelData, sr, -50);
-    assert.ok(directMetrics.loopClickDb <= -60, `expected <= -60 dBFS, got ${directMetrics.loopClickDb}`);
+    assert.ok(directMetrics.loopClickDb <= -55, `expected <= -55 dBFS, got ${directMetrics.loopClickDb}`);
     assert.equal(directMetrics.passed, true);
 
     const passRes = runCli([
@@ -576,7 +576,7 @@ test('Q2a: seamless phase-aligned WAV passes --loop-check; hard-truncated & slop
     assert.equal(passRes.status, 0, passRes.stdout + passRes.stderr);
     const passReport = JSON.parse(passRes.stdout);
     assert.equal(passReport.ok, true);
-    assert.ok(passReport.loopCheck.loopClickDb <= -60, `got ${passReport.loopCheck.loopClickDb}`);
+    assert.ok(passReport.loopCheck.loopClickDb <= -55, `got ${passReport.loopCheck.loopClickDb}`);
     assert.equal(passReport.loopCheck.passed, true);
     assert.equal(passReport.files[0].loopCheck.sampleCount, nSeamless);
     assert.equal(validateAudioVerifyReport(passReport).ok, true);
@@ -745,6 +745,154 @@ test('Q3a: --mode parts with 8 anatomy parts emits valid parts-rig-preview.png a
     const valRes = runCli(['validate', 'sheet-ingest-report', path.join(outDir, 'sheet-ingest-report.json'), '--json']);
     assert.equal(valRes.status, 0, valRes.stdout + valRes.stderr);
     assert.equal(validateSheetIngestReport(report).ok, true);
+
+    // P2-2: parts-manifest.json includes jointPreview and facing with zero host paths
+    const manifestRaw = fs.readFileSync(path.join(outDir, 'parts-manifest.json'), 'utf8');
+    assert.doesNotMatch(manifestRaw, /\/Users\//);
+    const manifest = JSON.parse(manifestRaw);
+    assert.equal(manifest.facing, 'left');
+    assert.deepEqual(manifest.jointPreview, report.jointPreview);
+
+    // P2-1: --facing right mirrors anatomy sockets and produces 7/7 overlaps, 0 gaps
+    const rightOutDir = path.join(tmp, 'parts-right-out');
+    const rightRes = runCli([
+      'anim', 'sheet-ingest',
+      '--in', sheetPath,
+      '--grid', '4x2',
+      '--mode', 'parts',
+      '--part-names', 'torso,head,leg_fl,leg_fr,leg_bl,leg_br,tail_base,tail_tip',
+      '--matte', 'flood',
+      '--key-color', '#8FA69A',
+      '--facing', 'right',
+      '--out', rightOutDir,
+      '--name', 'fox_right',
+      '--json',
+    ]);
+    assert.equal(rightRes.status, 0, rightRes.stdout + rightRes.stderr);
+    const rightReport = JSON.parse(rightRes.stdout);
+    assert.equal(rightReport.facing, 'right');
+    assert.equal(rightReport.jointPreview.jointsChecked, 7);
+    assert.equal(rightReport.jointPreview.overlappingJoints, 7);
+    assert.equal(rightReport.jointPreview.gapCount, 0);
+    assert.equal(validateSheetIngestReport(rightReport).ok, true);
+    const rightManifest = JSON.parse(fs.readFileSync(path.join(rightOutDir, 'parts-manifest.json'), 'utf8'));
+    assert.equal(rightManifest.facing, 'right');
+    assert.deepEqual(rightManifest.jointPreview, rightReport.jointPreview);
+
+    // P2-1: invalid --facing exits 2
+    const badFacingRes = runCli([
+      'anim', 'sheet-ingest',
+      '--in', sheetPath,
+      '--grid', '4x2',
+      '--mode', 'parts',
+      '--facing', 'up',
+      '--out', path.join(tmp, 'bad-facing'),
+    ]);
+    assert.equal(badFacingRes.status, 2);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('P7-B.1: short transient (<0.4s) skips BS.1770 LUFS gate, continuous periodic sine passes --loop-check, enriched verifiedFiles, space-separated --prompt', { skip: !HAS_FFMPEG }, () => {
+  const tmp = makeTempDir('pilot2d-p7b1-');
+  try {
+    // P1-1 + P2-3a: 0.35s transient camera shutter WAV passes audio sfx (prep ON) & audio verify
+    const sr = 48000;
+    const nShort = Math.round(sr * 0.35);
+    const shortMock = path.join(tmp, 'short-earshot.mjs');
+    fs.writeFileSync(shortMock, `#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+const outFile = process.argv[process.argv.indexOf('-o') + 1];
+const sr = ${sr};
+const n = ${nShort};
+const d = n * 2;
+const b = Buffer.alloc(44 + d);
+b.write('RIFF', 0); b.writeUInt32LE(36 + d, 4); b.write('WAVE', 8);
+b.write('fmt ', 12); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22);
+b.writeUInt32LE(sr, 24); b.writeUInt32LE(sr * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34);
+b.write('data', 36); b.writeUInt32LE(d, 40);
+for (let i = 0; i < n; i++) {
+  const t = i / sr;
+  const s = 0.65 * Math.exp(-18 * t) * Math.min(1, t / 0.002) * Math.sin(2 * Math.PI * 1400 * t);
+  b.writeInt16LE(Math.round(s * 32767), 44 + i * 2);
+}
+fs.mkdirSync(path.dirname(outFile), { recursive: true });
+fs.writeFileSync(outFile, b);
+`, { mode: 0o755 });
+
+    const shutterOut = path.join(tmp, 'sfx-short', 'shutter.wav');
+    const sfxRes = runCli([
+      'audio', 'sfx',
+      '--prompt', 'crisp camera shutter click',
+      '--out', shutterOut,
+      '--json',
+    ], { PILOT2D_EARSHOT_BIN: shortMock });
+    assert.equal(sfxRes.status, 0, sfxRes.stdout + sfxRes.stderr);
+    const sfxReport = JSON.parse(sfxRes.stdout);
+    assert.equal(sfxReport.ok, true);
+    assert.equal(validateAudioSfxReport(sfxReport).ok, true);
+    const vf = sfxReport.verifiedFiles[0];
+    assert.equal(vf.ok, true);
+    assert.ok(typeof vf.durationSec === 'number' && vf.durationSec < 0.4, `durationSec=${vf.durationSec}`);
+    assert.ok(typeof vf.peakDbfs === 'number');
+    assert.ok(typeof vf.truePeakDbfs === 'number');
+    assert.ok(typeof vf.clippedSampleRatio === 'number');
+
+    const directVerify = runCli(['audio', 'verify', '--input', shutterOut, '--json']);
+    assert.equal(directVerify.status, 0, directVerify.stdout + directVerify.stderr);
+    const dvReport = JSON.parse(directVerify.stdout);
+    assert.equal(dvReport.ok, true);
+    assert.equal(dvReport.files[0].lufsCheckSkipped, true);
+    assert.ok(!dvReport.findings.some((f) => f.code === 'AUDIO_LUFS_OUT_OF_RANGE'));
+    assert.equal(validateAudioVerifyReport(dvReport).ok, true);
+
+    // P1-2: exact 200-cycle 400Hz continuous 0.45*sin at 48kHz (24,000 samples, non-faded) passes <= -75 dBFS
+    const nCont = 24000;
+    const contSine = new Float64Array(nCont);
+    for (let i = 0; i < nCont; i += 1) {
+      contSine[i] = 0.45 * Math.sin((2 * Math.PI * 400 * i) / sr);
+    }
+    const contPath = path.join(tmp, 'cont_sine.wav');
+    fs.writeFileSync(contPath, encodePcm16Wav(contSine, sr));
+    const contRes = runCli(['audio', 'verify', '--input', contPath, '--loop-check', '--json']);
+    assert.equal(contRes.status, 0, contRes.stdout + contRes.stderr);
+    const contReport = JSON.parse(contRes.stdout);
+    assert.equal(contReport.ok, true);
+    assert.equal(contReport.loopCheck.passed, true);
+    assert.ok(contReport.loopCheck.loopClickDb <= -75, `expected <= -75 dBFS, got ${contReport.loopCheck.loopClickDb}`);
+    assert.equal(validateAudioVerifyReport(contReport).ok, true);
+
+    // P1-2: step discontinuity (+0.8 -> -0.8) fails --loop-check exit 1
+    const stepWave = new Float64Array(nCont);
+    for (let i = 0; i < nCont; i += 1) {
+      stepWave[i] = i < nCont / 2 ? 0.5 : -0.5;
+    }
+    stepWave[0] = 0.8;
+    stepWave[1] = 0.8;
+    stepWave[nCont - 1] = -0.8;
+    stepWave[nCont - 2] = -0.8;
+    const stepPath = path.join(tmp, 'step_seam.wav');
+    fs.writeFileSync(stepPath, encodePcm16Wav(stepWave, sr));
+    const stepRes = runCli(['audio', 'verify', '--input', stepPath, '--loop-check', '--json']);
+    assert.equal(stepRes.status, 1, stepRes.stdout + stepRes.stderr);
+    const stepReport = JSON.parse(stepRes.stdout);
+    assert.equal(stepReport.loopCheck.passed, false);
+    assert.ok(stepReport.findings.some((f) => f.code === 'AUDIO_LOOP_SEAM_CLICK'));
+
+    // P2-3b: space-separated --prompt '--help' and --prompt '-o /tmp/evil' uniformly exit 2 INVALID_PROMPT
+    for (const badPrompt of ['--help', '-o /tmp/evil']) {
+      const spRes = runCli([
+        'audio', 'sfx',
+        '--prompt', badPrompt,
+        '--out', path.join(tmp, 'sp.wav'),
+        '--dry-run',
+        '--json',
+      ]);
+      assert.equal(spRes.status, 2, `expected exit 2 for space-separated --prompt ${badPrompt}`);
+      assert.equal(JSON.parse(spRes.stdout || spRes.stderr).error.code, 'INVALID_PROMPT');
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

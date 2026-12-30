@@ -78,6 +78,7 @@ const FILE_ENTRY_KEYS = new Set([
   'peakFrequencyHz',
   'dcOffset',
   'clippedSampleRatio',
+  'lufsCheckSkipped',
   'loopCheck',
   'errors',
 ]);
@@ -219,6 +220,9 @@ export function validateAudioVerifyReport(data) {
       checkNumberRange(f.peakFrequencyHz, joinPointer(ptr, 'peakFrequencyHz'), c, { min: 0, max: 192000 });
       checkNumberRange(f.dcOffset, joinPointer(ptr, 'dcOffset'), c, { min: -2, max: 2 });
       checkNumberRange(f.clippedSampleRatio, joinPointer(ptr, 'clippedSampleRatio'), c, { min: 0, max: 1 });
+      if (f.lufsCheckSkipped !== undefined && typeof f.lufsCheckSkipped !== 'boolean') {
+        c.add(joinPointer(ptr, 'lufsCheckSkipped'), 'Expected boolean');
+      }
       if (f.loopCheck !== undefined) {
         checkLoopCheck(f.loopCheck, joinPointer(ptr, 'loopCheck'), c);
       }

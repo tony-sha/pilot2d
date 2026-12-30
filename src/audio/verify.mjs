@@ -300,10 +300,10 @@ export function computeLoopCheckMetrics(
       hasNonFinite = true;
       continue;
     }
-    const jump0 = Math.abs(s0 - sLast);
+    // Pure linear-extrapolation residual avoids false positives on continuous periodic waveforms
     const eFwd = Math.abs(s0 - (2 * sLast - sPrev));
     const eBwd = Math.abs(sLast - (2 * s0 - s1));
-    const chDelta = Math.max(jump0, 0.5 * Math.max(eFwd, eBwd));
+    const chDelta = Math.max(eFwd, eBwd);
     if (!Number.isFinite(chDelta)) {
       hasNonFinite = true;
       continue;
@@ -773,7 +773,13 @@ export function runAudioVerify({
         `True peak ${roundNum(ebur.truePeakDbfs, 2)} dBFS exceeds max ${maxTruePeak} dBFS`,
       );
     }
-    if (ebur.integratedLufs < minLufs || ebur.integratedLufs > maxLufs) {
+    // BS.1770 integrated loudness requires >= 400ms gating block; skip LUFS range gate on short transients
+    const lufsCheckSkipped = decoded.durationSec < 0.4;
+    if (lufsCheckSkipped) {
+      warnings.push(
+        `Skipped BS.1770 integrated LUFS range gate for short transient "${target.relPath}" (${roundNum(decoded.durationSec, 3)}s < 0.4s); peak, true-peak, RMS, clipping, and non-finite checks still enforced`,
+      );
+    } else if (ebur.integratedLufs < minLufs || ebur.integratedLufs > maxLufs) {
       addErr(
         'AUDIO_LUFS_OUT_OF_RANGE',
         `Integrated loudness ${roundNum(ebur.integratedLufs, 2)} LUFS outside [${minLufs}, ${maxLufs}]`,
@@ -831,6 +837,7 @@ export function runAudioVerify({
       peakFrequencyHz: roundNum(spectral.peakFrequencyHz, 2),
       dcOffset: roundNum(decoded.dcOffset, 5),
       clippedSampleRatio: roundNum(decoded.clippedSampleRatio, 5),
+      ...(lufsCheckSkipped ? { lufsCheckSkipped: true } : {}),
       ...(fileLoopCheck ? { loopCheck: fileLoopCheck } : {}),
       errors: fileErrors,
     });

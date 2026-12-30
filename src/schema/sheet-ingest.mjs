@@ -16,12 +16,14 @@ export const ALLOWED_SHEET_MODES = Object.freeze(['frames', 'parts']);
 export const ALLOWED_SHEET_EXTENSIONS = Object.freeze(['.png', '.jpg', '.jpeg', '.webp']);
 export const ALLOWED_SHEET_MATTES = Object.freeze(['flood', 'chroma', 'none']);
 export const ALLOWED_SHEET_ANCHORS = Object.freeze(['bottom-center', 'center']);
+export const ALLOWED_PART_FACINGS = Object.freeze(['left', 'right']);
 export const ALLOWED_DECODE_BACKENDS = Object.freeze(['pure-node', 'ffmpeg', 'sips']);
 
 const MODE_SET = new Set(ALLOWED_SHEET_MODES);
 const EXT_SET = new Set(ALLOWED_SHEET_EXTENSIONS);
 const MATTE_SET = new Set(ALLOWED_SHEET_MATTES);
 const ANCHOR_SET = new Set(ALLOWED_SHEET_ANCHORS);
+const FACING_SET = new Set(ALLOWED_PART_FACINGS);
 const BACKEND_SET = new Set(ALLOWED_DECODE_BACKENDS);
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/;
 
@@ -54,6 +56,7 @@ const REPORT_TOP_KEYS = new Set([
   'artifacts',
   'frames',
   'parts',
+  'facing',
   'jointPreview',
 ]);
 
@@ -257,6 +260,10 @@ export function validateSheetIngestReport(data) {
         checkSafeRel(data.artifacts.partsRigPreview, '/artifacts/partsRigPreview', c);
       }
     }
+  }
+
+  if (data.facing !== undefined && !FACING_SET.has(data.facing)) {
+    c.add('/facing', `Expected one of: ${ALLOWED_PART_FACINGS.join(', ')}`);
   }
 
   if (data.jointPreview !== undefined) {
