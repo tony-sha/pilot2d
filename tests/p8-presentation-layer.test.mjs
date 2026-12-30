@@ -204,9 +204,42 @@ test('P8-A1: CLI asset normal-map supports batch dir mode, validates report, and
     assert.equal(report.unitNormalPct, 100);
     assert.equal(report.transparentNeutralPct, 100);
     assert.ok(report.minZ > 0.55);
-    assert.ok(fs.existsSync(path.join(outDir, 'hero_normal.png')));
-    assert.ok(fs.existsSync(path.join(outDir, 'crate_normal.png')));
+    assert.ok(fs.existsSync(path.join(outDir, 'hero_n.png')));
+    assert.ok(fs.existsSync(path.join(outDir, 'crate_n.png')));
     assert.doesNotMatch(res.stdout, /\/Users\//);
+
+    // Custom --suffix and explicit --out file path
+    const customOutDir = path.join(dir, 'custom-out');
+    const customRes = runCliProc([
+      'asset', 'normal-map',
+      '--input', inDir,
+      '--out', customOutDir,
+      '--suffix', '_norm',
+      '--json',
+    ]);
+    assert.equal(customRes.status, 0, customRes.stderr || customRes.stdout);
+    assert.ok(fs.existsSync(path.join(customOutDir, 'hero_norm.png')));
+    assert.ok(fs.existsSync(path.join(customOutDir, 'crate_norm.png')));
+
+    const explicitFile = path.join(dir, 'exact-target.png');
+    const singleFileRes = runCliProc([
+      'asset', 'normal-map',
+      '--input', path.join(inDir, 'hero.png'),
+      '--out', explicitFile,
+      '--json',
+    ]);
+    assert.equal(singleFileRes.status, 0, singleFileRes.stderr || singleFileRes.stdout);
+    assert.ok(fs.existsSync(explicitFile));
+
+    const singleDir = path.join(dir, 'single-dir');
+    const singleDirRes = runCliProc([
+      'asset', 'normal-map',
+      '--input', path.join(inDir, 'hero.png'),
+      '--out', singleDir,
+      '--json',
+    ]);
+    assert.equal(singleDirRes.status, 0, singleDirRes.stderr || singleDirRes.stdout);
+    assert.ok(fs.existsSync(path.join(singleDir, 'hero_n.png')));
 
     // CLI validate normal-map-report
     const reportPath = path.join(outDir, 'normal-map-report.json');
@@ -280,6 +313,17 @@ test('P8-A1: CLI asset normal-map & validate reject missing alpha, non-PNG, trav
     assert.equal(rSymReportOut.status, 2);
     assert.equal(fs.existsSync(preOutDir), false, '--report symlink must fail before creating/writing output PNGs');
 
+    // Invalid --suffix rejected with exit 2
+    for (const badSuffix of ['../bad', 'a/b', '-bad', 'bad\\sep', 'a'.repeat(33)]) {
+      const rBadSuf = runCliProc([
+        'asset', 'normal-map',
+        '--input', validPng,
+        '--out', path.join(dir, 'suf-out'),
+        '--suffix', badSuffix,
+      ]);
+      assert.equal(rBadSuf.status, 2, `Expected exit 2 for --suffix ${badSuffix}, got ${rBadSuf.status}`);
+    }
+
     // Symlink JSON rejected by validate normal-map-report
     const validOut = path.join(dir, 'valid-out');
     runAssetNormalMap({ inputPath: validPng, outPath: validOut });
@@ -318,9 +362,12 @@ test('P8-A2/A3/A4: pilot2d init installs all P8 shaders and presentation scripts
       assert.ok(fs.existsSync(path.join(dir, rel)), `Missing scaffolded file: ${rel}`);
     }
 
-    // Consumer Amendment #1: directional rim only + real void light()
+    // Consumer Amendment #1: directional rim only + real void light() + preserve vertex COLOR / Sprite2D.modulate
     const rimSrc = fs.readFileSync(path.join(dir, 'shaders/pilot2d_sprite_rim_light.gdshader'), 'utf8');
     assert.match(rimSrc, /void\s+light\s*\(\)/);
+    assert.match(rimSrc, /vec4\s+v_mod\s*=\s*COLOR;/);
+    assert.match(rimSrc, /rgb\s*\*=\s*v_mod\.rgb;/);
+    assert.match(rimSrc, /a\s*\*\s*v_mod\.a\s*\*\s*tint_color\.a/);
     assert.doesNotMatch(rimSrc, /omni_edge/);
     assert.doesNotMatch(rimSrc, /pow\s*\(\s*edge\s*,\s*0\.5\s*\)/);
 
@@ -330,12 +377,23 @@ test('P8-A2/A3/A4: pilot2d init installs all P8 shaders and presentation scripts
     const juiceSrc = fs.readFileSync(path.join(dir, 'scripts/pilot2d_presentation/juice_director_2d.gd'), 'utf8');
     assert.match(juiceSrc, /func\s+flash_exposure\s*\(/);
 
-    // Consumer Amendment #5: FOCUS_NONE, MOUSE_FILTER_IGNORE, idempotency guard, zero missing-glyph triangle char
+    // Consumer Amendment #5: FOCUS_NONE, MOUSE_FILTER_IGNORE, idempotency guard, zero missing-glyph triangle char, high disabled bg alpha
     const uiSrc = fs.readFileSync(path.join(dir, 'scripts/pilot2d_presentation/ui_polish.gd'), 'utf8');
     assert.match(uiSrc, /Control\.FOCUS_NONE/);
     assert.match(uiSrc, /Control\.MOUSE_FILTER_IGNORE/);
     assert.match(uiSrc, /pilot2d_spring_bound/);
     assert.doesNotMatch(uiSrc, /▾/);
+    assert.doesNotMatch(uiSrc, /set_pivot_offset/);
+    const disabledBgMatches = [...uiSrc.matchAll(/"btn_disabled_bg":\s*Color\([^,]+,\s*[^,]+,\s*[^,]+,\s*([0-9.]+)\)/g)];
+    assert.equal(disabledBgMatches.length, 2, 'Expected btn_disabled_bg in both palettes');
+    for (const m of disabledBgMatches) {
+      assert.ok(Number(m[1]) >= 0.80, `Expected btn_disabled_bg alpha >= 0.80, got ${m[1]}`);
+    }
+
+    // Validate usage text includes normal-map-report
+    const valUsage = runCliProc(['validate']);
+    assert.equal(valUsage.status, 2);
+    assert.match(valUsage.stderr + valUsage.stdout, /normal-map-report/);
 
     // Cinema grade restrained highlight-safe bloom defaults
     const gradeSrc = fs.readFileSync(path.join(dir, 'shaders/pilot2d_cinema_grade.gdshader'), 'utf8');
@@ -360,6 +418,15 @@ test('P8-A2: pilot2d shader audit passes with 0 errors and 0 warnings on every P
     assert.equal(res.report.summary.screenTexturePasses, c.expectScreen);
     assert.ok(res.report.summary.maxShaderTextureTaps <= c.maxTaps);
   }
+
+  // Project-level CLI audit on templates/godot4-2d must pass with exit 0 and errorCount: 0 (P81-A6)
+  const projProc = runCliProc(['shader', 'audit', '--project', path.join(REPO_ROOT, 'templates/godot4-2d'), '--json']);
+  assert.equal(projProc.status, 0, projProc.stderr || projProc.stdout);
+  const projRep = JSON.parse(projProc.stdout);
+  assert.equal(projRep.ok, true);
+  assert.equal(projRep.summary.errorCount, 0);
+  assert.equal(projRep.summary.warningCount, 0);
+  assert.equal(projRep.summary.screenTexturePasses, 1);
 });
 
 test('P8-A2/A3/A4: headless Godot 4.8 preflight and P8 runtime script suite pass (skips cleanly without Godot)', (t) => {
@@ -417,6 +484,32 @@ func _run() -> void:
 \t_check(Engine.time_scale < 0.2, "off-tree hitstop failed")
 \tj_off.free()
 \t_check(absf(Engine.time_scale - 1.0) < 0.001, "off-tree NOTIFICATION_PREDELETE hitstop restore failed")
+\t# P81-A2: overlapping hitstops across 2 instances with global ref-counting
+\tvar j_a := Pilot2DJuiceDirector2D.new()
+\tvar j_b := Pilot2DJuiceDirector2D.new()
+\tr.add_child(j_a)
+\tr.add_child(j_b)
+\tEngine.time_scale = 0.75
+\tj_a.trigger_hitstop(0.5, 0.20)
+\t_check(absf(Engine.time_scale - 0.20) < 0.001, "j_a hitstop scale != 0.20")
+\tj_b.trigger_hitstop(0.5, 0.05)
+\t_check(absf(Engine.time_scale - 0.05) < 0.001, "min hitstop scale != 0.05")
+\tj_a.free()
+\t_check(absf(Engine.time_scale - 0.05) < 0.001, "freeing j_a must keep j_b scale 0.05")
+\tj_b.free()
+\t_check(absf(Engine.time_scale - 0.75) < 0.001, "freeing last owner must restore base time_scale 0.75")
+\tEngine.time_scale = 1.0
+\tvar j_c := Pilot2DJuiceDirector2D.new()
+\tvar j_d := Pilot2DJuiceDirector2D.new()
+\tr.add_child(j_c)
+\tr.add_child(j_d)
+\tj_c.trigger_hitstop(0.5, 0.08)
+\tj_d.trigger_hitstop(0.5, 0.30)
+\t_check(absf(Engine.time_scale - 0.08) < 0.001, "j_c+j_d min scale != 0.08")
+\tj_c.clear_hitstop()
+\t_check(absf(Engine.time_scale - 0.30) < 0.001, "clearing j_c must lift to j_d scale 0.30")
+\tj_d.free()
+\t_check(absf(Engine.time_scale - 1.0) < 0.001, "freeing j_d must restore 1.0")
 \tvar sp := Pilot2DJuiceDirector2D.create_spring(Vector2.ZERO, 3.2, 0.72, 0.25)
 \tsp.target = Vector2(50.0, 25.0)
 \t_check(is_finite(sp.step(NAN).x) and is_finite(sp.step(10.0).x), "spring NaN/spike failed")
@@ -439,6 +532,13 @@ func _run() -> void:
 \t_check(stage.mouse_filter == Control.MOUSE_FILTER_IGNORE, "portrait mouse filter")
 \tvar foley := Pilot2DFoleyPlayer2D.new()
 \tr.add_child(foley)
+\tvar wav := AudioStreamWAV.new()
+\tvar p_base := foley.play_varied([wav], 0.0, 0.0, 0.0, &"ui_a", -9.5)
+\t_check(p_base != null and absf(p_base.volume_db - (-9.5)) < 0.01, "play_varied base_volume_db failed")
+\tvar p_cd := foley.play_varied([wav], 0.0, 0.0, 1.0, &"ui_a", -3.0)
+\t_check(p_cd == null, "play_varied group_key cooldown failed")
+\tvar p_other := foley.play_varied([wav], 0.0, 0.0, 1.0, &"ui_b", -4.2)
+\t_check(p_other != null and absf(p_other.volume_db - (-4.2)) < 0.01, "play_varied separate group_key failed")
 \tvar tr := Pilot2DTransitionLayer.new()
 \tr.add_child(tr)
 \ttr.set_letterbox(true, 0.0, 48.0)
@@ -456,6 +556,76 @@ func _run() -> void:
     assert.equal(rt.status, 0, rt.stderr || rt.stdout);
     assert.match(rt.stdout, /P8_UNIT_GODOT_OK/);
     assert.doesNotMatch(rt.stderr, /SCRIPT ERROR/);
+
+    // P81-A4: vendor pilot2d_presentation/ + shaders/ into res://addons/custom_vendor/p8/...
+    const vendorDir = makeTempDir('p81-vendor-');
+    try {
+      const vendorBase = path.join(vendorDir, 'addons', 'custom_vendor', 'p8');
+      fs.cpSync(path.join(dir, 'scripts', 'pilot2d_presentation'), path.join(vendorBase, 'scripts', 'pilot2d_presentation'), { recursive: true });
+      fs.cpSync(path.join(dir, 'shaders'), path.join(vendorBase, 'shaders'), { recursive: true });
+      fs.writeFileSync(path.join(vendorDir, 'project.godot'), '[application]\nconfig/name="VendorTest"\n', 'utf8');
+      const vImp = spawnSync(godotBin, ['--headless', '--path', vendorDir, '--import', '--quit'], {
+        shell: false,
+        encoding: 'utf8',
+        timeout: 60_000,
+      });
+      assert.equal(vImp.status, 0, vImp.stderr || vImp.stdout);
+      const vProbe = path.join(vendorDir, 'vendor_probe.gd');
+      fs.writeFileSync(
+        vProbe,
+        `extends SceneTree
+func _init() -> void:
+\tcall_deferred("_run")
+func _check(ok: bool, msg: String) -> void:
+\tif not ok:
+\t\tpush_error(msg)
+\t\tquit(1)
+func _run() -> void:
+\tvar r := Node2D.new()
+\troot.add_child(r)
+\tvar atmo := Pilot2DAtmosphere2D.new()
+\tr.add_child(atmo)
+\tvar gm := atmo.get_grade_material()
+\t_check(gm != null and gm.shader != null, "vendored cinema shader missing")
+\t_check(gm.shader.resource_path.begins_with("res://addons/custom_vendor/p8/"), "cinema shader not loaded from vendor path: " + gm.shader.resource_path)
+\tvar sp := Sprite2D.new()
+\tr.add_child(sp)
+\tvar img := Image.create(8, 8, false, Image.FORMAT_RGBA8)
+\timg.fill(Color(1, 1, 1, 1))
+\tvar rim_mat := Pilot2DAtmosphere2D.attach_lit_sprite(sp, ImageTexture.create_from_image(img))
+\t_check(rim_mat != null and rim_mat.shader != null, "vendored rim shader missing")
+\t_check(rim_mat.shader.resource_path.begins_with("res://addons/custom_vendor/p8/"), "rim shader not loaded from vendor path: " + rim_mat.shader.resource_path)
+\tvar tr := Pilot2DTransitionLayer.new()
+\tr.add_child(tr)
+\ttr.set_progress(0.5, &"iris")
+\t_check(tr._mat != null and tr._mat.shader != null, "vendored transition shader missing")
+\t_check(tr._mat.shader.resource_path.begins_with("res://addons/custom_vendor/p8/"), "transition shader not loaded from vendor path: " + tr._mat.shader.resource_path)
+\tvar j := Pilot2DJuiceDirector2D.new()
+\tr.add_child(j)
+\tvar vfx_s := j._get_vfx_script()
+\t_check(vfx_s != null, "vendored vfx_burst_2d.gd missing")
+\t_check(vfx_s.resource_path.begins_with("res://addons/custom_vendor/p8/"), "vfx script not loaded from vendor path: " + vfx_s.resource_path)
+\tvar vfx_parent := Node2D.new()
+\tr.add_child(vfx_parent)
+\tj.impact_punch(sp, Vector2(10, 10), Vector2.RIGHT, 0.5, vfx_parent)
+\t_check(vfx_parent.get_child_count() >= 1, "vendored impact_punch did not spawn VFX")
+\tj.clear_hitstop()
+\tprint("P81_VENDOR_OK")
+\tquit(0)
+`,
+        'utf8',
+      );
+      const vRt = spawnSync(godotBin, ['--headless', '--path', vendorDir, '--script', 'res://vendor_probe.gd'], {
+        shell: false,
+        encoding: 'utf8',
+        timeout: 60_000,
+      });
+      assert.equal(vRt.status, 0, vRt.stderr || vRt.stdout);
+      assert.match(vRt.stdout, /P81_VENDOR_OK/);
+      assert.doesNotMatch(vRt.stderr, /SCRIPT ERROR|ERROR:/);
+    } finally {
+      fs.rmSync(vendorDir, { recursive: true, force: true });
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

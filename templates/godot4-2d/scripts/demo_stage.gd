@@ -124,7 +124,7 @@ func _build_scene_graph() -> void:
 	_post_rect.material = _post_mat
 	post_layer.add_child(_post_rect)
 
-	# Radial transition ripple overlay shader layer
+	# Zero-screen-texture procedural transition overlay shader layer
 	var ripple_layer := CanvasLayer.new()
 	ripple_layer.layer = 6
 	add_child(ripple_layer)
@@ -133,9 +133,10 @@ func _build_scene_graph() -> void:
 	_ripple_rect.size = Vector2(VIEW_W, VIEW_H)
 	_ripple_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_ripple_mat = ShaderMaterial.new()
-	_ripple_mat.shader = load("res://shaders/timeline_ripple.gdshader") as Shader
+	_ripple_mat.shader = load("res://shaders/pilot2d_transition.gdshader") as Shader
+	_ripple_mat.set_shader_parameter("transition_mode", 0)
 	_ripple_mat.set_shader_parameter("progress", 0.0)
-	_ripple_mat.set_shader_parameter("tint_color", _tone_light)
+	_ripple_mat.set_shader_parameter("transition_color", _tone_light)
 	_ripple_rect.material = _ripple_mat
 	ripple_layer.add_child(_ripple_rect)
 
@@ -317,7 +318,7 @@ func _process(delta: float) -> void:
 		if _ripple_progress >= 1.0:
 			_ripple_progress = 0.0
 			_ripple_active = false
-		_ripple_mat.set_shader_parameter("progress", _ripple_progress)
+		_ripple_mat.set_shader_parameter("progress", sin(_ripple_progress * PI) * 0.35 if _ripple_active else 0.0)
 
 func _apply_scene(id: String) -> void:
 	_medallion.visible = (id == "stage_a" or id == "stage_b" or id == "closeup" or id == "title")

@@ -1024,6 +1024,199 @@ function collectShaderFiles(rootDir) {
   return found;
 }
 
+const REF_MAX_FILES = 2000;
+const REF_EXTS = new Set(['.tscn', '.tres', '.gd']);
+
+function stripGdComments(source) {
+  let out = '';
+  let i = 0;
+  const len = source.length;
+  let quote = null;
+  while (i < len) {
+    const ch = source[i];
+    if (quote) {
+      out += ch;
+      if (ch === '\\' && i + 1 < len) {
+        out += source[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '#') {
+      while (i < len && source[i] !== '\n') i += 1;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+function collectProjectReferenceFiles(rootDir) {
+  const realRoot = fs.realpathSync(rootDir);
+  const files = [];
+
+  const walk = (dir) => {
+    const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    for (const ent of entries) {
+      if (SKIP_DIRS.has(ent.name)) continue;
+      const absPath = path.join(dir, ent.name);
+      const stat = fs.lstatSync(absPath);
+      if (stat.isSymbolicLink()) {
+        // Already enforced by collectShaderFiles; keep bounded safety check
+        continue;
+      }
+      if (stat.isDirectory()) {
+        walk(absPath);
+      } else if (stat.isFile()) {
+        const ext = path.extname(ent.name).toLowerCase();
+        if (!REF_EXTS.has(ext) || stat.size > SHADER_MAX_FILE_BYTES) continue;
+        if (files.length >= REF_MAX_FILES) return;
+        const realFile = fs.realpathSync(absPath);
+        const rel = path.relative(realRoot, realFile).split(path.sep).join('/');
+        if (rel.startsWith('..') || path.isAbsolute(rel)) continue;
+        files.push({ absPath: realFile, relPath: rel, ext });
+      }
+    }
+  };
+
+  walk(rootDir);
+  return files;
+}
+
+function computeActiveScreenTextureShaders(rootDir, screenShaderFiles) {
+  const refFiles = collectProjectReferenceFiles(rootDir);
+  if (refFiles.length === 0) {
+    return {
+      usedReferenceGraph: false,
+      activeFiles: new Set(screenShaderFiles),
+      inactiveFiles: [],
+    };
+  }
+
+  const byRel = new Map();
+  const classToRel = new Map();
+  for (const rf of refFiles) {
+    const raw = fs.readFileSync(rf.absPath, 'utf8');
+    const clean = rf.ext === '.gd' ? stripGdComments(raw) : raw;
+    byRel.set(rf.relPath, { ...rf, text: clean });
+    if (rf.ext === '.gd') {
+      const m = clean.match(/^\s*class_name\s+([A-Za-z_][A-Za-z0-9_]*)\b/m);
+      if (m) classToRel.set(m[1], rf.relPath);
+    }
+  }
+
+  const sceneRoots = refFiles.filter((rf) => rf.ext === '.tscn' || rf.ext === '.tres').map((rf) => rf.relPath);
+  const roots = new Set(sceneRoots);
+
+  if (sceneRoots.length > 0) {
+    // Also include project.godot autoload scripts as active roots
+    const projGodot = path.join(rootDir, 'project.godot');
+    if (fs.existsSync(projGodot)) {
+      try {
+        const st = fs.lstatSync(projGodot);
+        if (!st.isSymbolicLink() && st.isFile() && st.size <= SHADER_MAX_FILE_BYTES) {
+          const pText = fs.readFileSync(projGodot, 'utf8');
+          let inAutoload = false;
+          for (const line of pText.split(/\r?\n/)) {
+            const trimmed = line.trim();
+            if (trimmed.startsWith('[')) {
+              inAutoload = trimmed === '[autoload]';
+              continue;
+            }
+            if (!inAutoload) continue;
+            const am = trimmed.match(/res:\/\/([^"'\s]+\.gd)/i);
+            if (am && byRel.has(am[1])) roots.add(am[1]);
+          }
+        }
+      } catch {
+        // Ignore unreadable project.godot
+      }
+    }
+  } else {
+    // No .tscn/.tres files present: treat all .gd files as roots
+    for (const rf of refFiles) {
+      if (rf.ext === '.gd') roots.add(rf.relPath);
+    }
+  }
+
+  const reachable = new Set();
+  const queue = [...roots];
+  while (queue.length > 0) {
+    const cur = queue.pop();
+    if (reachable.has(cur)) continue;
+    const entry = byRel.get(cur);
+    if (!entry) continue;
+    reachable.add(cur);
+
+    const text = entry.text;
+    const baseDir = path.posix.dirname(cur);
+
+    // Follow explicit res://*.gd / .tscn / .tres references
+    for (const m of text.matchAll(/res:\/\/([^"'\s\)]+\.(?:gd|tscn|tres))/gi)) {
+      const target = m[1];
+      if (byRel.has(target) && !reachable.has(target)) queue.push(target);
+    }
+
+    // Follow sibling script references via path_join("foo.gd")
+    if (entry.ext === '.gd') {
+      for (const m of text.matchAll(/path_join\s*\(\s*["']([^"']+\.gd)["']\s*\)/gi)) {
+        const joined = path.posix.normalize(path.posix.join(baseDir, m[1]));
+        if (byRel.has(joined) && !reachable.has(joined)) queue.push(joined);
+      }
+      // Follow class_name references outside string literals
+      const noStrings = text.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, ' ');
+      for (const [clsName, clsRel] of classToRel.entries()) {
+        if (clsRel !== cur && !reachable.has(clsRel)) {
+          const re = new RegExp(`\\b${clsName}\\b`);
+          if (re.test(noStrings)) queue.push(clsRel);
+        }
+      }
+    }
+  }
+
+  const activeFiles = new Set();
+  const inactiveFiles = [];
+  for (const shaderRel of screenShaderFiles) {
+    const shaderBase = path.posix.basename(shaderRel);
+    const needles = [
+      `"res://${shaderRel}"`,
+      `'res://${shaderRel}'`,
+      `"${shaderRel}"`,
+      `'${shaderRel}'`,
+      `"${shaderBase}"`,
+      `'${shaderBase}'`,
+      `/${shaderBase}"`,
+      `/${shaderBase}'`,
+    ];
+    let isActive = false;
+    for (const rRel of reachable) {
+      const text = byRel.get(rRel)?.text ?? '';
+      if (needles.some((needle) => text.includes(needle))) {
+        isActive = true;
+        break;
+      }
+    }
+    if (isActive) activeFiles.add(shaderRel);
+    else inactiveFiles.push(shaderRel);
+  }
+
+  return {
+    usedReferenceGraph: true,
+    activeFiles,
+    inactiveFiles,
+  };
+}
+
 /**
  * Audit a single `.gdshader` file or recursively audit a Godot project directory.
  */
@@ -1130,15 +1323,35 @@ export function runShaderAudit({
     for (const f of res.findings) findings.push(f);
   }
 
-  if (screenTexturePasses > maxScreenTexturePasses) {
-    const firstScreen = shaders.find((s) => s.screenTexture)?.file ?? (targetName || 'shader.gdshader');
+  const screenShaderFiles = shaders.filter((s) => s.screenTexture).map((s) => s.file);
+  let activeScreenTexturePasses = screenShaderFiles.length;
+  let firstActiveScreen = screenShaderFiles[0] ?? (targetName || 'shader.gdshader');
+
+  if (mode === 'project' && screenShaderFiles.length > 0) {
+    const resolvedDir = path.resolve(projectDir);
+    const refCheck = computeActiveScreenTextureShaders(resolvedDir, screenShaderFiles);
+    activeScreenTexturePasses = refCheck.activeFiles.size;
+    if (refCheck.activeFiles.size > 0) {
+      firstActiveScreen = [...refCheck.activeFiles][0];
+    }
+    if (refCheck.usedReferenceGraph) {
+      for (const inactiveRel of refCheck.inactiveFiles) {
+        warnings.push(
+          `Unreferenced screen-texture shader "${inactiveRel}" is not active in scenes/scripts and was excluded from SHADER_SCREEN_TEXTURE_BUDGET`,
+        );
+      }
+    }
+  }
+  screenTexturePasses = activeScreenTexturePasses;
+
+  if (activeScreenTexturePasses > maxScreenTexturePasses) {
     findings.push({
       code: 'SHADER_SCREEN_TEXTURE_BUDGET',
       severity: 'error',
-      file: firstScreen,
+      file: firstActiveScreen,
       line: 1,
       col: 1,
-      message: `Distinct shaders using hint_screen_texture/SCREEN_TEXTURE (${screenTexturePasses}) exceed budget (${maxScreenTexturePasses})`,
+      message: `Distinct shaders using hint_screen_texture/SCREEN_TEXTURE (${activeScreenTexturePasses}) exceed budget (${maxScreenTexturePasses})`,
     });
   }
 

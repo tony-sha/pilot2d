@@ -56,7 +56,8 @@ func play_varied(
 	pitch_jitter: float = 0.08,
 	db_jitter: float = 1.5,
 	cooldown_sec: float = 0.04,
-	group_key: StringName = &"default"
+	group_key: StringName = &"default",
+	base_volume_db: float = 0.0
 ) -> AudioStreamPlayer:
 	if streams.is_empty():
 		return null
@@ -82,9 +83,10 @@ func play_varied(
 
 	var p_jit := clampf(pitch_jitter if is_finite(pitch_jitter) else 0.08, 0.0, 0.45)
 	var d_jit := clampf(db_jitter if is_finite(db_jitter) else 1.5, 0.0, 8.0)
+	var base_db := clampf(base_volume_db if is_finite(base_volume_db) else 0.0, -80.0, 24.0)
 	chosen.stream = stream
 	chosen.pitch_scale = clampf(1.0 + _rng.randf_range(-p_jit, p_jit), 0.5, 2.0)
-	chosen.volume_db = _rng.randf_range(-d_jit, d_jit)
+	chosen.volume_db = clampf(base_db + _rng.randf_range(-d_jit, d_jit), -80.0, 24.0)
 	_cooldowns_msec[group_key] = now_msec
 	if is_inside_tree():
 		chosen.play()

@@ -24,6 +24,23 @@ import {
 
 export const NORMAL_MAP_REPORT_FILE = 'normal-map-report.json';
 export const NORMAL_MAP_MAX_BATCH_FILES = 256;
+export const DEFAULT_NORMAL_SUFFIX = '_n';
+const SAFE_NORMAL_SUFFIX_RE = /^[A-Za-z0-9_-]{1,32}$/;
+
+export function validateNormalMapSuffix(suffix) {
+  if (typeof suffix !== 'string' || suffix.length === 0) {
+    throw new Pilot2DError('--suffix must be a non-empty string matching ^[A-Za-z0-9_-]{1,32}$', 2, 'USAGE_ERROR');
+  }
+  assertNoNullByte(suffix, '--suffix');
+  if (suffix.startsWith('-') || !SAFE_NORMAL_SUFFIX_RE.test(suffix)) {
+    throw new Pilot2DError(
+      '--suffix must contain only safe filename characters [A-Za-z0-9_-] (1..32 chars) and must not start with "-"',
+      2,
+      'USAGE_ERROR',
+    );
+  }
+  return suffix;
+}
 
 const MAC_SYSTEM_SYMLINKS = new Map([
   ['/var', '/private/var'],
@@ -146,9 +163,9 @@ function loadSpritePngForNormalMap(filePath, label) {
   return { resolved, image: decoded, hasAlpha };
 }
 
-function defaultNormalOutputName(fileName) {
+function defaultNormalOutputName(fileName, suffix = DEFAULT_NORMAL_SUFFIX) {
   const base = path.basename(fileName, path.extname(fileName));
-  return `${base}_normal.png`;
+  return `${base}${suffix}.png`;
 }
 
 /**
@@ -165,11 +182,13 @@ export function runAssetNormalMap({
   bevelPx = DEFAULT_NORMAL_BEVEL_PX,
   invertY = false,
   preserveAlpha = true,
+  suffix = DEFAULT_NORMAL_SUFFIX,
   reportPath = null,
 } = {}) {
   if (!inputPath || !outPath) {
     throw new Pilot2DError('Both --input and --out are required', 2, 'USAGE_ERROR');
   }
+  const safeSuffix = validateNormalMapSuffix(suffix);
   if (!Number.isFinite(volume) || volume < 0 || volume > 2) {
     throw new Pilot2DError('--volume must be a number in [0, 2]', 2, 'USAGE_ERROR');
   }
@@ -244,7 +263,7 @@ export function runAssetNormalMap({
         invertY,
         preserveAlpha,
       });
-      const outFileName = defaultNormalOutputName(name);
+      const outFileName = defaultNormalOutputName(name, safeSuffix);
       writeFileContained(outInfo.resolved, outFileName, encodePng(res.image));
       outputs.push({
         sourceFile: name,
@@ -278,7 +297,7 @@ export function runAssetNormalMap({
         throw new Pilot2DError('--out must be a .png file or directory', 2, 'INVALID_OUTPUT');
       }
       outDir = outInfo.resolved;
-      outFileName = defaultNormalOutputName(sourceBase);
+      outFileName = defaultNormalOutputName(sourceBase, safeSuffix);
     } else {
       outDir = path.dirname(outInfo.resolved);
       outFileName = path.basename(outInfo.resolved);

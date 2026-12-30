@@ -147,17 +147,54 @@ void fragment() {
   }
 });
 
-test('B1: shader audit enforces templates/godot4-2d screen-texture budget (1 fails, 3 passes)', () => {
+test('B1: shader audit passes templates/godot4-2d and enforces SHADER_SCREEN_TEXTURE_BUDGET on active multi-pass & shader-only dirs', () => {
   const templatesDir = path.resolve('templates/godot4-2d');
-  const failRes = runShaderAudit({ projectDir: templatesDir, maxScreenTexturePasses: 1 });
-  assert.equal(failRes.exitCode, 1);
-  assert.ok(failRes.report.findings.some((f) => f.code === 'SHADER_SCREEN_TEXTURE_BUDGET'));
-  // timeline_ripple + woodcut_accent_post + P8 pilot2d_cinema_grade = 3 distinct screen-texture shaders
-  assert.equal(failRes.report.summary.screenTexturePasses, 3);
+  const tplRes = runShaderAudit({ projectDir: templatesDir, maxScreenTexturePasses: 1 });
+  assert.equal(tplRes.exitCode, 0, JSON.stringify(tplRes.report.findings));
+  assert.equal(tplRes.report.ok, true);
+  assert.equal(tplRes.report.summary.errorCount, 0);
+  // demo_stage.tscn actively uses woodcut_accent_post.gdshader (1 screen pass);
+  // pilot2d_transition.gdshader uses 0 screen passes; unreferenced library shaders are excluded.
+  assert.equal(tplRes.report.summary.screenTexturePasses, 1);
+  assert.equal(tplRes.report.shaders.filter((s) => s.screenTexture).length, 3);
+  assert.equal(validateShaderAuditReport(tplRes.report).ok, true);
 
-  const passRes = runShaderAudit({ projectDir: templatesDir, maxScreenTexturePasses: 3 });
-  assert.equal(passRes.exitCode, 0, JSON.stringify(passRes.report.findings));
-  assert.equal(validateShaderAuditReport(passRes.report).ok, true);
+  // Synthetic project with 2 actively referenced screen-texture shaders MUST fail budget=1
+  const synthActive = makeTempDir('pilot2d-b1-active2-');
+  const synthOnly = makeTempDir('pilot2d-b1-only2-');
+  try {
+    const screenSrc = `shader_type canvas_item;
+uniform sampler2D screen_tex : hint_screen_texture, filter_linear;
+void fragment() { COLOR = texture(screen_tex, SCREEN_UV); }
+`;
+    fs.mkdirSync(path.join(synthActive, 'shaders'), { recursive: true });
+    fs.mkdirSync(path.join(synthActive, 'scenes'), { recursive: true });
+    fs.mkdirSync(path.join(synthActive, 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(synthActive, 'shaders', 'pass_a.gdshader'), screenSrc, 'utf8');
+    fs.writeFileSync(path.join(synthActive, 'shaders', 'pass_b.gdshader'), screenSrc, 'utf8');
+    fs.writeFileSync(path.join(synthActive, 'scenes', 'main.tscn'), '[gd_scene format=3]\n[ext_resource type="Script" path="res://scripts/main.gd" id="1"]\n', 'utf8');
+    fs.writeFileSync(path.join(synthActive, 'scripts', 'main.gd'), 'extends Node2D\nfunc _ready():\n\tvar a = load("res://shaders/pass_a.gdshader")\n\tvar b = load("res://shaders/pass_b.gdshader")\n', 'utf8');
+
+    const activeFail = runShaderAudit({ projectDir: synthActive, maxScreenTexturePasses: 1 });
+    assert.equal(activeFail.exitCode, 1);
+    assert.equal(activeFail.report.summary.screenTexturePasses, 2);
+    assert.ok(activeFail.report.findings.some((f) => f.code === 'SHADER_SCREEN_TEXTURE_BUDGET'));
+    assert.equal(validateShaderAuditReport(activeFail.report).ok, true);
+
+    const activePass = runShaderAudit({ projectDir: synthActive, maxScreenTexturePasses: 2 });
+    assert.equal(activePass.exitCode, 0, JSON.stringify(activePass.report.findings));
+
+    // Shader-only directory (no .tscn/.tres/.gd) still counts all screen-texture shaders
+    fs.writeFileSync(path.join(synthOnly, 'pass_a.gdshader'), screenSrc, 'utf8');
+    fs.writeFileSync(path.join(synthOnly, 'pass_b.gdshader'), screenSrc, 'utf8');
+    const onlyFail = runShaderAudit({ projectDir: synthOnly, maxScreenTexturePasses: 1 });
+    assert.equal(onlyFail.exitCode, 1);
+    assert.equal(onlyFail.report.summary.screenTexturePasses, 2);
+    assert.ok(onlyFail.report.findings.some((f) => f.code === 'SHADER_SCREEN_TEXTURE_BUDGET'));
+  } finally {
+    fs.rmSync(synthActive, { recursive: true, force: true });
+    fs.rmSync(synthOnly, { recursive: true, force: true });
+  }
 });
 
 test('B1: shader audit catches all 5 negative WebGL2 rules', () => {

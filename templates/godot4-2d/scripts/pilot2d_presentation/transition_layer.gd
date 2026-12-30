@@ -4,6 +4,7 @@ extends CanvasLayer
 ## Full-screen procedural shader transition layer (fade, iris, cinema_wipe, ink_dissolve)
 ## plus toggleable cinematic letterbox bars. Zero hint_screen_texture passes.
 
+const TRANSITION_SHADER_FILE := "pilot2d_transition.gdshader"
 const TRANSITION_SHADER_PATH := "res://shaders/pilot2d_transition.gdshader"
 
 const MODE_MAP := {
@@ -30,6 +31,22 @@ func _ready() -> void:
 	_ensure_nodes()
 
 
+func _resolve_transition_shader_path() -> String:
+	var script_obj: Script = get_script() as Script
+	var base_dir := script_obj.resource_path.get_base_dir() if script_obj != null else ""
+	if not base_dir.is_empty():
+		var candidates := [
+			base_dir.path_join("../../shaders").path_join(TRANSITION_SHADER_FILE),
+			base_dir.path_join("../shaders").path_join(TRANSITION_SHADER_FILE),
+			base_dir.path_join("shaders").path_join(TRANSITION_SHADER_FILE),
+		]
+		for cand in candidates:
+			var norm := String(cand).simplify_path()
+			if ResourceLoader.exists(norm):
+				return norm
+	return TRANSITION_SHADER_PATH
+
+
 func _ensure_nodes() -> void:
 	if _rect == null:
 		_rect = ColorRect.new()
@@ -37,7 +54,8 @@ func _ensure_nodes() -> void:
 		_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
 		_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_rect.color = Color(1.0, 1.0, 1.0, 1.0)
-		var shader := load(TRANSITION_SHADER_PATH) as Shader
+		var shader_path := _resolve_transition_shader_path()
+		var shader := load(shader_path) as Shader if ResourceLoader.exists(shader_path) else null
 		if shader != null:
 			_mat = ShaderMaterial.new()
 			_mat.shader = shader

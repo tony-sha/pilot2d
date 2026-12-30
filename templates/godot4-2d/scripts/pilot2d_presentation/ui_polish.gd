@@ -23,7 +23,7 @@ const PALETTES := {
 		"btn_pressed_bg": Color(0.78, 0.60, 0.28, 1.0),
 		"btn_pressed_border": Color(1.0, 0.88, 0.58, 1.0),
 		"btn_pressed_text": Color(0.10, 0.08, 0.04, 1.0),
-		"btn_disabled_bg": Color(0.10, 0.10, 0.10, 0.72),
+		"btn_disabled_bg": Color(0.10, 0.10, 0.10, 0.82),
 		"btn_disabled_border": Color(0.32, 0.30, 0.27, 0.65),
 		"btn_disabled_text": Color(0.56, 0.53, 0.48, 0.90),
 		"accent": Color(0.92, 0.72, 0.36, 1.0),
@@ -45,7 +45,7 @@ const PALETTES := {
 		"btn_pressed_bg": Color(0.46, 0.62, 0.86, 1.0),
 		"btn_pressed_border": Color(0.84, 0.92, 1.0, 1.0),
 		"btn_pressed_text": Color(0.06, 0.08, 0.12, 1.0),
-		"btn_disabled_bg": Color(0.09, 0.10, 0.12, 0.72),
+		"btn_disabled_bg": Color(0.09, 0.10, 0.12, 0.82),
 		"btn_disabled_border": Color(0.26, 0.30, 0.36, 0.65),
 		"btn_disabled_text": Color(0.52, 0.57, 0.66, 0.90),
 		"accent": Color(0.64, 0.78, 0.98, 1.0),
@@ -133,11 +133,10 @@ static func attach_spring_button(
 	# Mandatory web trap-proofing: prevent accidental Space triggering focused buttons.
 	btn.focus_mode = Control.FOCUS_NONE
 	btn.pivot_offset = btn.size * 0.5
-	if not btn.resized.is_connected(Callable(btn, "set_pivot_offset")):
-		btn.resized.connect(func() -> void:
-			if is_instance_valid(btn):
-				btn.pivot_offset = btn.size * 0.5
-		)
+	btn.resized.connect(func() -> void:
+		if is_instance_valid(btn):
+			btn.pivot_offset = btn.size * 0.5
+	)
 
 	var anim_scale := func(target: Vector2, dur: float, trans: int) -> void:
 		if not is_instance_valid(btn) or not btn.is_inside_tree():

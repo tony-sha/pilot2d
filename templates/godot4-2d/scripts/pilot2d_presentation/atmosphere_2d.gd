@@ -6,6 +6,8 @@ extends Node2D
 
 signal mood_changed(mood_name: StringName)
 
+const CINEMA_SHADER_FILE := "pilot2d_cinema_grade.gdshader"
+const RIM_SHADER_FILE := "pilot2d_sprite_rim_light.gdshader"
 const CINEMA_SHADER_PATH := "res://shaders/pilot2d_cinema_grade.gdshader"
 const RIM_SHADER_PATH := "res://shaders/pilot2d_sprite_rim_light.gdshader"
 
@@ -130,11 +132,43 @@ var _particle_nodes: Array[CPUParticles2D] = []
 
 static var _cached_bokeh_tex: Texture2D = null
 static var _cached_streak_tex: Texture2D = null
+static var _cached_script_dir: String = ""
+
+
+func _init() -> void:
+	_cache_script_dir()
 
 
 func _ready() -> void:
+	_cache_script_dir()
 	_ensure_nodes()
 	apply_mood(initial_mood, 0.0)
+
+
+func _cache_script_dir() -> String:
+	var script_obj: Script = get_script() as Script
+	var dir := script_obj.resource_path.get_base_dir() if script_obj != null else ""
+	if not dir.is_empty():
+		_cached_script_dir = dir
+	return _cached_script_dir
+
+
+static func _resolve_shader_path_from_dir(base_dir: String, shader_file: String, fallback_path: String) -> String:
+	if not base_dir.is_empty():
+		var candidates := [
+			base_dir.path_join("../../shaders").path_join(shader_file),
+			base_dir.path_join("../shaders").path_join(shader_file),
+			base_dir.path_join("shaders").path_join(shader_file),
+		]
+		for cand in candidates:
+			var norm := String(cand).simplify_path()
+			if ResourceLoader.exists(norm):
+				return norm
+	return fallback_path
+
+
+func _get_script_base_dir() -> String:
+	return _cache_script_dir()
 
 
 func _ensure_nodes() -> void:
@@ -155,7 +189,8 @@ func _ensure_nodes() -> void:
 		_grade_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
 		_grade_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_grade_rect.color = Color(1.0, 1.0, 1.0, 1.0)
-		var shader := load(CINEMA_SHADER_PATH) as Shader
+		var shader_path := _resolve_shader_path_from_dir(_get_script_base_dir(), CINEMA_SHADER_FILE, CINEMA_SHADER_PATH)
+		var shader := load(shader_path) as Shader if ResourceLoader.exists(shader_path) else null
 		if shader != null:
 			_grade_mat = ShaderMaterial.new()
 			_grade_mat.shader = shader
@@ -383,7 +418,9 @@ static func attach_lit_sprite(
 		sprite.texture = diffuse_tex
 
 	var mat := ShaderMaterial.new()
-	var shader := load(RIM_SHADER_PATH) as Shader
+	var base_dir := _cached_script_dir
+	var shader_path := _resolve_shader_path_from_dir(base_dir, RIM_SHADER_FILE, RIM_SHADER_PATH)
+	var shader := load(shader_path) as Shader if ResourceLoader.exists(shader_path) else null
 	if shader != null:
 		mat.shader = shader
 		mat.set_shader_parameter("use_normal_map", normal_tex != null)

@@ -171,7 +171,7 @@ Usage:
           [--mode <patch|verify>] [--canvas <WxH>] [--eye-line-y <px|0..1>] [--face-roi <x,y,w,h>]
           [--feather <4>] [--max-outside-delta <0>] [--no-zoom] [--json]
   pilot2d asset normal-map --input <sprite.png|dir> --out <out.png|dir>
-          [--volume <0.65>] [--detail <0.35>] [--strength <2.2>] [--bevel-px <24>]
+          [--suffix <_n>] [--volume <0.65>] [--detail <0.35>] [--strength <2.2>] [--bevel-px <24>]
           [--invert-y] [--report <file>] [--json]
   pilot2d asset atlas <dir> --out <dir> [--extrude 2] [--format godot|generic] [--json]
   pilot2d comfy <status|up|down> --host <host> [--comfy-dir <winPath>]
@@ -477,7 +477,7 @@ export async function runCli(argv) {
     if (cmd === 'validate') {
       if (!sub || !arg3) {
         throw new Pilot2DError(
-          'Usage: pilot2d validate <art-bible|replay|gate|telemetry|art-gen-spec|art-gen-report|export-report|web-smoke-report|web-smoke-actions|web-perf-report|de-ai-rules|de-ai-report|font-subset-report|anim-report|level-collision|level-lint-report|shader-audit-report|audio-verify-report|audio-sfx-report|sim-fuzz-report> <file> [--json]',
+          'Usage: pilot2d validate <art-bible|replay|gate|telemetry|art-gen-spec|art-gen-report|export-report|web-smoke-report|web-smoke-actions|web-perf-report|de-ai-rules|de-ai-report|font-subset-report|anim-report|anim-rig|anim-rig-report|anim-frame-data|sheet-ingest-report|motion-audit-report|level-collision|level-lint-report|shader-audit-report|audio-verify-report|audio-sfx-report|sim-fuzz-report|portrait-lock-report|aesthetic-audit-report|normal-map-report> <file> [--json]',
           2,
           'USAGE_ERROR',
         );
@@ -1060,6 +1060,7 @@ export async function runCli(argv) {
       const strength = parseFloatFlag(flags, 'strength', 0.1, 8.0) ?? 2.2;
       const bevelPx = parseIntFlag(flags, 'bevel-px', 2, 128) ?? 24;
       const invertY = Boolean(flags.get('invert-y'));
+      const suffix = flags.has('suffix') ? requireFlag(flags, 'suffix') : undefined;
       const reportPath = flags.has('report') ? requireFlag(flags, 'report') : null;
 
       const res = runAssetNormalMap({
@@ -1071,6 +1072,7 @@ export async function runCli(argv) {
         bevelPx,
         invertY,
         preserveAlpha: true,
+        ...(suffix !== undefined ? { suffix } : {}),
         reportPath,
       });
       emit(res.report, asJson, (r) =>

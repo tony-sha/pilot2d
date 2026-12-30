@@ -77,14 +77,17 @@ class AnalyticalSpring extends RefCounted:
 		return position
 
 
-const _VFX_SCRIPT := preload("res://scripts/pilot2d_presentation/vfx_burst_2d.gd")
+const VFX_SCRIPT_FALLBACK_PATH := "res://scripts/pilot2d_presentation/vfx_burst_2d.gd"
+
+static var _global_hitstop_owners: Dictionary = {}
+static var _global_base_time_scale: float = 1.0
 
 @export var atmosphere_path: NodePath
 @export var camera_rig_path: NodePath
 
 var _hitstop_active: bool = false
 var _hitstop_end_usec: int = 0
-var _saved_time_scale: float = 1.0
+var _vfx_script: Script = null
 
 var _flash_amount: float = 0.0
 var _flash_decay_rate: float = 3.0
@@ -118,6 +121,36 @@ func _get_camera_rig() -> Node:
 	return get_node_or_null(camera_rig_path)
 
 
+func _get_vfx_script() -> Script:
+	if _vfx_script != null:
+		return _vfx_script
+	var script_obj: Script = get_script() as Script
+	if script_obj != null:
+		var base_dir := script_obj.resource_path.get_base_dir()
+		if not base_dir.is_empty():
+			var sibling := base_dir.path_join("vfx_burst_2d.gd").simplify_path()
+			if ResourceLoader.exists(sibling):
+				_vfx_script = load(sibling) as Script
+				if _vfx_script != null:
+					return _vfx_script
+	if ResourceLoader.exists(VFX_SCRIPT_FALLBACK_PATH):
+		_vfx_script = load(VFX_SCRIPT_FALLBACK_PATH) as Script
+	return _vfx_script
+
+
+static func _recompute_hitstop_time_scale() -> void:
+	if _global_hitstop_owners.is_empty():
+		var restore := _global_base_time_scale
+		Engine.time_scale = restore if is_finite(restore) and restore > 0.0 else 1.0
+		return
+	var min_scale := 1.0
+	for s in _global_hitstop_owners.values():
+		var sf := float(s)
+		if is_finite(sf):
+			min_scale = minf(min_scale, clampf(sf, 0.0, 1.0))
+	Engine.time_scale = min_scale
+
+
 func trigger_hitstop(duration_sec: float = 0.065, time_scale: float = 0.05) -> void:
 	if not is_finite(duration_sec) or duration_sec <= 0.0:
 		return
@@ -125,11 +158,13 @@ func trigger_hitstop(duration_sec: float = 0.065, time_scale: float = 0.05) -> v
 	var clamped_scale := clampf(time_scale if is_finite(time_scale) else 0.05, 0.0, 1.0)
 	var now_usec := Time.get_ticks_usec()
 	var end_usec := now_usec + int(clamped_dur * 1_000_000.0)
-	if not _hitstop_active:
-		_saved_time_scale = Engine.time_scale if Engine.time_scale > 0.0 else 1.0
-		_hitstop_active = true
+	if _global_hitstop_owners.is_empty():
+		var cur_scale := Engine.time_scale
+		_global_base_time_scale = cur_scale if is_finite(cur_scale) and cur_scale > 0.0 else 1.0
+	_hitstop_active = true
 	_hitstop_end_usec = maxi(_hitstop_end_usec, end_usec)
-	Engine.time_scale = clamped_scale
+	_global_hitstop_owners[get_instance_id()] = clamped_scale
+	_recompute_hitstop_time_scale()
 
 
 func is_hitstop_active() -> bool:
@@ -137,10 +172,12 @@ func is_hitstop_active() -> bool:
 
 
 func clear_hitstop() -> void:
-	if _hitstop_active:
-		Engine.time_scale = 1.0 if not is_finite(_saved_time_scale) or _saved_time_scale <= 0.0 else _saved_time_scale
+	var owner_id := get_instance_id()
+	if _hitstop_active or _global_hitstop_owners.has(owner_id):
+		_global_hitstop_owners.erase(owner_id)
 		_hitstop_active = false
 		_hitstop_end_usec = 0
+		_recompute_hitstop_time_scale()
 
 
 ## Eye-safe exposure flash (magnesium / lightning / scare beat), capped below harsh whiteout.
@@ -228,8 +265,10 @@ func impact_punch(
 				)
 
 	if vfx_parent != null and is_instance_valid(vfx_parent):
-		_VFX_SCRIPT.spawn_impact_ring(vfx_parent, world_pos, Color(1.0, 0.88, 0.56, 0.92), 54.0 + 28.0 * power, 0.24)
-		_VFX_SCRIPT.spawn_spark_burst(vfx_parent, world_pos, dir, Color(1.0, 0.86, 0.46, 1.0), int(10 + 8 * power), 240.0 + 120.0 * power)
+		var vfx_script := _get_vfx_script()
+		if vfx_script != null:
+			vfx_script.call("spawn_impact_ring", vfx_parent, world_pos, Color(1.0, 0.88, 0.56, 0.92), 54.0 + 28.0 * power, 0.24)
+			vfx_script.call("spawn_spark_burst", vfx_parent, world_pos, dir, Color(1.0, 0.86, 0.46, 1.0), int(10 + 8 * power), 240.0 + 120.0 * power)
 
 
 func _process(delta: float) -> void:
