@@ -142,7 +142,7 @@ npx pilot2d vm down
 | `pilot2d anim --input <dir\|sheet.png> --out <dir>` | 脚底锚点锁定切图与对齐（`--align-mode tight-bbox\|preserve-cell`、`--matte`、`--fps`、`--emit-frames`）。 |
 | `pilot2d anim build --rig <anim-rig.json> --out <dir>` | 编译多动作配置为统一 Godot 4 `SpriteFrames .tres`、`frame-data.json`、残影、闪白及防僵硬门禁。 |
 | `pilot2d anim smear --from <a.png> --to <b.png> --out <dir>` | 纯 Node 方向性运动残影合成、可选 `--emit-inbetween` 与纯白剪影 `--emit-hit-flash`。 |
-| `pilot2d anim sheet-ingest --in <sheet> --grid <c>x<r> --out <dir>` | 导入 `.png`/`.jpg`/`.jpeg`/`.webp` 多帧动作表（`--slice-frames`、`--matte flood --clean-pockets`、`--trim-height-lock`、`--anchor bottom-center`），输出 `frames/`、长条图、`.tres`、棋盘格预览与跑步机校验 APNG；或 `--mode parts --part-names <csv>` 切分剪纸骨骼部件表（`parts/`、`parts-contact-sheet.png`、`parts-manifest.json`）。 |
+| `pilot2d anim sheet-ingest --in <sheet> --grid <c>x<r> --out <dir>` | 导入 `.png`/`.jpg`/`.jpeg`/`.webp` 多帧动作表（`--slice-frames`、`--matte flood --clean-pockets`、`--trim-height-lock`、`--anchor bottom-center`），输出 `frames/`、长条图、`.tres`、棋盘格预览与跑步机校验 APNG；或 `--mode parts --part-names <csv> [--strict-joints]` 切分剪纸骨骼部件表（`parts/`、`parts-contact-sheet.png`、`parts-rig-preview.png`、`parts-manifest.json`）。 |
 | `pilot2d anim audit-motion --frames-dir <dir> --actor-boxes <json> --out <dir>` | 抗背景纹理干扰的 `STATIC_SPRITE_SLIDE` 静态滑步审计（中心 60%×65% 内核 ROI + ±2px 配准），输出 `motion-filmstrip.png`、`motion-showcase.apng` 与 `motion-audit-report.json`。 |
 | `pilot2d aesthetic audit (--project <dir> \| --input <path>)` | 防丑像素审计（`--max-halo-pct 2.5`、`--max-seam-delta 18`、`--max-top-void-pct 35`、`--pixel-art`、`--as-screenshots`；`>= 640×360` 不透明 PNG 自动识别为截图）及 400% 放大拼图。 |
 | `pilot2d lint de-ai --project <dir>` | 检查玩家可见文案与 UI 字符串中的设计腔术语及结构反模式（`--rules <file>`）。 |
@@ -150,7 +150,8 @@ npx pilot2d vm down
 | `pilot2d level lint (--input <json> \| --from-tscn <tscn>)` | 碰撞检测、两阶段可达性 BFS（静态/可破坏障碍）、软锁与遮挡检查。 |
 | `pilot2d font <setup\|subset>` | 隔离 `uv` `fonttools` 环境安装与 OpenType 开源协议校验子集化（`--symbols-font`、`--dry-run`）。 |
 | `pilot2d audio prep <input> --role <sfx\|bgm\|ambience> --out <dir>` | 安全静音裁剪 + 两遍线性 EBU R128 `loudnorm` / 短瞬态峰值归一化（`ffmpeg`）。 |
-| `pilot2d audio verify --input <file\|dir>` | 纯 Node 基-2 FFT 频带信噪比 + `ffmpeg` EBU R128 LUFS / 真峰值 / 削波 / 直流偏移门禁。 |
+| `pilot2d audio sfx --prompt "<desc>" --out <file.wav\|ogg>` | 零依赖 `Leonxlnx/earshot` 音效薄适配层（`--count 1..5`、`--no-prep`、`--no-verify`、`--earshot-bin`、`--dry-run`），默认串联 `audio prep` + `audio verify` 并输出 `audio-sfx-report.json`。 |
+| `pilot2d audio verify --input <file\|dir>` | 纯 Node 基-2 FFT 频带信噪比 + `ffmpeg` EBU R128 LUFS / 真峰值 / 削波 / 直流偏移门禁，可选 `--loop-check [--max-loop-click-db -50]` 循环接缝爆音检测。 |
 | `pilot2d sim-fuzz --project <dir> --script <res://fuzz.gd> --runs <n>` | 多核纯无头 Godot 4 蒙特卡洛仿真模糊测试（零 GUI / 零抢焦点）。 |
 | `pilot2d vm <status\|setup\|up\|down>` | 管理零挂载本地 ARM64 Lima `vz` Linux 验证虚拟机（`--name pilot2d-verify`、`--cpus`、`--memory`、`--disk`）。 |
 | `pilot2d verify --project <dir> --script <replay> --gate <gate>` | 确定性实机验证：支持 `--backend linux-vm`、`--host <sshHost>`、`--preflight-only` 或显式 `--allow-local-gui`；支持 `--debug-overlay`、`--debug-collisions`、`--no-de-ai`、`--strict-fps`、`--video`。 |

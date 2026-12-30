@@ -54,6 +54,7 @@ const REPORT_TOP_KEYS = new Set([
   'artifacts',
   'frames',
   'parts',
+  'jointPreview',
 ]);
 
 const GRID_KEYS = new Set(['cols', 'rows']);
@@ -68,7 +69,15 @@ const ARTIFACTS_KEYS = new Set([
   'parts',
   'partsManifest',
   'partsContactSheet',
+  'partsRigPreview',
   'report',
+]);
+const JOINT_PREVIEW_KEYS = new Set([
+  'file',
+  'jointsChecked',
+  'overlappingJoints',
+  'gapCount',
+  'gapWarnings',
 ]);
 const PART_KEYS = new Set([
   'name',
@@ -243,6 +252,30 @@ export function validateSheetIngestReport(data) {
       }
       for (const k of ['partsManifest', 'partsContactSheet', 'report']) {
         checkSafeRel(data.artifacts[k], joinPointer('/artifacts', k), c);
+      }
+      if (data.artifacts.partsRigPreview !== undefined) {
+        checkSafeRel(data.artifacts.partsRigPreview, '/artifacts/partsRigPreview', c);
+      }
+    }
+  }
+
+  if (data.jointPreview !== undefined) {
+    if (!isPlainObject(data.jointPreview)) {
+      c.add('/jointPreview', 'Expected jointPreview object');
+    } else {
+      checkUnknownKeys(data.jointPreview, JOINT_PREVIEW_KEYS, '/jointPreview', c);
+      checkSafeRel(data.jointPreview.file, '/jointPreview/file', c);
+      checkNumberRange(data.jointPreview.jointsChecked, '/jointPreview/jointsChecked', c, { min: 0, integer: true });
+      checkNumberRange(data.jointPreview.overlappingJoints, '/jointPreview/overlappingJoints', c, { min: 0, integer: true });
+      checkNumberRange(data.jointPreview.gapCount, '/jointPreview/gapCount', c, { min: 0, integer: true });
+      if (!Array.isArray(data.jointPreview.gapWarnings)) {
+        c.add('/jointPreview/gapWarnings', 'Expected array of warning strings');
+      } else {
+        data.jointPreview.gapWarnings.forEach((w, idx) => {
+          if (typeof w !== 'string' || containsHostPath(w)) {
+            c.add(joinPointer('/jointPreview/gapWarnings', idx), 'Expected warning string without host paths');
+          }
+        });
       }
     }
   }

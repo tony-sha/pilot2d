@@ -6,6 +6,7 @@ import { DEFAULT_VM_NAME, probeLinuxVmSummarySync } from '../drivers/godot4-linu
 import { probeExportToolchain } from '../export/templates.mjs';
 import { probeFontTools } from '../asset/font-subset.mjs';
 import { probeChromeSummary } from '../export/web-smoke.mjs';
+import { probeEarshot } from '../asset/audio-sfx.mjs';
 
 function probeBin(binary, args = ['--version']) {
   const res = spawnFileCapture(binary, args, { timeout: 5000 });
@@ -85,6 +86,7 @@ export function runDoctor({
   const exportToolchain = probeExportToolchain();
   const fontTools = probeFontTools();
   const chrome = probeChromeSummary();
+  const earshot = probeEarshot();
 
   const localGuiVerifyPolicy = process.platform === 'darwin'
     ? 'blocked-by-default-use-host-or-preflight-only'
@@ -115,6 +117,7 @@ export function runDoctor({
       },
       fontTools,
       chrome,
+      earshot,
     },
     ...(remoteGodot ? { remoteGodot } : {}),
   };

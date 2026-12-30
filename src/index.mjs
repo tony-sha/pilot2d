@@ -363,6 +363,27 @@ export {
 } from './lint/shader-audit.mjs';
 
 export {
+  AUDIO_SFX_REPORT_SCHEMA_URI,
+  ALLOWED_EARSHOT_SOURCES,
+  validateAudioSfxReport,
+} from './schema/audio-sfx.mjs';
+
+export {
+  AUDIO_SFX_REPORT_FILE,
+  EARSHOT_VENV_DISPLAY_LOCATION,
+  EARSHOT_INSTALL_CMD,
+  MAX_SFX_PROMPT_LENGTH,
+  MIN_SFX_COUNT,
+  MAX_SFX_COUNT,
+  getEarshotVenvDir,
+  getEarshotVenvBinPath,
+  resolveEarshotBinary,
+  probeEarshot,
+  validateSfxPrompt,
+  runAudioSfx,
+} from './asset/audio-sfx.mjs';
+
+export {
   AUDIO_VERIFY_REPORT_SCHEMA_URI,
   ALLOWED_AUDIO_VERIFY_MODES,
   validateAudioVerifyReport,
@@ -375,6 +396,7 @@ export {
   DEFAULT_AUDIO_VERIFY_THRESHOLDS,
   parseFrequencyBand,
   decodeWavBuffer,
+  computeLoopCheckMetrics,
   fftRadix2,
   computeSpectralMetrics,
   parseEbur128Output,
@@ -478,6 +500,7 @@ export {
   SHEET_INGEST_REPORT_FILE,
   PARTS_MANIFEST_FILE,
   PARTS_CONTACT_SHEET_FILE,
+  PARTS_RIG_PREVIEW_FILE,
   parseSheetGridSpec,
   parseSliceFramesSpec,
   decodeSheetImage,

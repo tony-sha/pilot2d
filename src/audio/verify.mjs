@@ -1,12 +1,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import {
   assertNoNullByte,
   ensureDir,
   Pilot2DError,
   resolveContainedPath,
+  spawnFileCapture,
   writeFileContained,
 } from '../security/safe-io.mjs';
 import {
@@ -31,15 +31,14 @@ export const DEFAULT_AUDIO_VERIFY_THRESHOLDS = Object.freeze({
   noiseBandHz: [6000, 18000],
   maxClipRatio: 0.005,
   maxDcOffset: 0.02,
+  maxLoopClickDb: -50,
 });
 
 function defaultSpawnSyncImpl(bin, args, options = {}) {
-  return spawnSync(bin, args, {
-    shell: false,
+  return spawnFileCapture(bin, args, {
     timeout: options.timeout ?? 60_000,
     maxBuffer: options.maxBuffer ?? 16 * 1024 * 1024,
     encoding: options.encoding ?? 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
   });
 }
 
@@ -147,6 +146,7 @@ export function decodeWavBuffer(buf) {
   const frameBytes = bytesPerSample * channels;
   const frameCount = Math.floor(dataSize / frameBytes);
   const mono = new Float64Array(frameCount);
+  const channelData = Array.from({ length: channels }, () => new Float64Array(frameCount));
 
   let sumDc = 0;
   let sumSq = 0;
@@ -180,6 +180,7 @@ export function decodeWavBuffer(buf) {
       if (absS > peakAbs) peakAbs = absS;
       if (absS >= 0.999) clippedSamples += 1;
       totalChannelSamples += 1;
+      channelData[ch][f] = s;
       chSum += s;
     }
     const m = chSum / channels;
@@ -202,10 +203,76 @@ export function decodeWavBuffer(buf) {
     frameCount,
     durationSec,
     mono,
+    channelData,
     dcOffset,
     rmsDb,
     peakDbfs,
     clippedSampleRatio,
+  };
+}
+
+/**
+ * Pure-Node loop-seam click detector evaluating direct wrap discontinuity and
+ * linear-prediction slope discontinuity per channel across [0..N-1].
+ */
+export function computeLoopCheckMetrics(
+  channelData,
+  sampleRate,
+  maxLoopClickDb = DEFAULT_AUDIO_VERIFY_THRESHOLDS.maxLoopClickDb,
+) {
+  const channels = Array.isArray(channelData) ? channelData : [];
+  const sampleCount = channels.length > 0 ? (channels[0]?.length ?? 0) : 0;
+  if (sampleCount < 64) {
+    return {
+      enabled: true,
+      loopClickDb: 0,
+      maxLoopClickDb,
+      headRmsDb: DB_FLOOR,
+      tailRmsDb: DB_FLOOR,
+      sampleCount,
+      passed: false,
+    };
+  }
+
+  let seamDelta = 0;
+  for (let c = 0; c < channels.length; c += 1) {
+    const x = channels[c];
+    const jump0 = Math.abs(x[0] - x[sampleCount - 1]);
+    const eFwd = Math.abs(x[0] - (2 * x[sampleCount - 1] - x[sampleCount - 2]));
+    const eBwd = Math.abs(x[sampleCount - 1] - (2 * x[0] - x[1]));
+    const chDelta = Math.max(jump0, 0.5 * Math.max(eFwd, eBwd));
+    if (chDelta > seamDelta) seamDelta = chDelta;
+  }
+
+  const rawClickDb = 20 * Math.log10(Math.max(seamDelta, 1e-6));
+  const loopClickDb = roundNum(Math.max(DB_FLOOR, Math.min(0, rawClickDb)), 2);
+
+  const winLen = Math.max(1, Math.min(Math.floor(sampleRate * 0.01), Math.floor(sampleCount / 4)));
+  let headSumSq = 0;
+  let tailSumSq = 0;
+  const totalWinSamples = winLen * Math.max(1, channels.length);
+  for (let c = 0; c < channels.length; c += 1) {
+    const x = channels[c];
+    for (let i = 0; i < winLen; i += 1) {
+      const hs = x[i];
+      const ts = x[sampleCount - winLen + i];
+      headSumSq += hs * hs;
+      tailSumSq += ts * ts;
+    }
+  }
+  const headRms = Math.sqrt(headSumSq / totalWinSamples);
+  const tailRms = Math.sqrt(tailSumSq / totalWinSamples);
+  const headRmsDb = roundNum(headRms > 0 ? Math.max(DB_FLOOR, Math.min(0, 20 * Math.log10(headRms))) : DB_FLOOR, 2);
+  const tailRmsDb = roundNum(tailRms > 0 ? Math.max(DB_FLOOR, Math.min(0, 20 * Math.log10(tailRms))) : DB_FLOOR, 2);
+
+  return {
+    enabled: true,
+    loopClickDb,
+    maxLoopClickDb,
+    headRmsDb,
+    tailRmsDb,
+    sampleCount,
+    passed: loopClickDb <= maxLoopClickDb,
   };
 }
 
@@ -521,6 +588,8 @@ export function runAudioVerify({
   noiseBandHz = DEFAULT_AUDIO_VERIFY_THRESHOLDS.noiseBandHz,
   maxClipRatio = DEFAULT_AUDIO_VERIFY_THRESHOLDS.maxClipRatio,
   maxDcOffset = DEFAULT_AUDIO_VERIFY_THRESHOLDS.maxDcOffset,
+  loopCheck = false,
+  maxLoopClickDb = DEFAULT_AUDIO_VERIFY_THRESHOLDS.maxLoopClickDb,
   spawnSyncImpl = defaultSpawnSyncImpl,
 } = {}) {
   assertNoNullByte(inputPath, '--input');
@@ -538,6 +607,9 @@ export function runAudioVerify({
   }
   if (!Number.isFinite(maxDcOffset) || maxDcOffset < 0 || maxDcOffset > 1) {
     throw new Pilot2DError('--max-dc-offset must be in [0, 1]', 2, 'USAGE_ERROR');
+  }
+  if (!Number.isFinite(maxLoopClickDb) || maxLoopClickDb < -90 || maxLoopClickDb > 0) {
+    throw new Pilot2DError('--max-loop-click-db must be in [-90, 0]', 2, 'USAGE_ERROR');
   }
 
   const resolved = path.resolve(inputPath);
@@ -637,6 +709,22 @@ export function runAudioVerify({
       );
     }
 
+    let fileLoopCheck;
+    if (loopCheck) {
+      fileLoopCheck = computeLoopCheckMetrics(decoded.channelData, decoded.sampleRate, maxLoopClickDb);
+      if (fileLoopCheck.sampleCount < 64) {
+        addErr(
+          'AUDIO_LOOP_TOO_SHORT',
+          `Loop check requires at least 64 samples per channel (got ${fileLoopCheck.sampleCount})`,
+        );
+      } else if (!fileLoopCheck.passed) {
+        addErr(
+          'AUDIO_LOOP_SEAM_CLICK',
+          `Loop seam click ${fileLoopCheck.loopClickDb} dBFS exceeds max ${maxLoopClickDb} dBFS (headRms=${fileLoopCheck.headRmsDb} dB, tailRms=${fileLoopCheck.tailRmsDb} dB)`,
+        );
+      }
+    }
+
     files.push({
       file: target.relPath,
       ok: fileErrors.length === 0,
@@ -652,6 +740,7 @@ export function runAudioVerify({
       peakFrequencyHz: roundNum(spectral.peakFrequencyHz, 2),
       dcOffset: roundNum(decoded.dcOffset, 5),
       clippedSampleRatio: roundNum(decoded.clippedSampleRatio, 5),
+      ...(fileLoopCheck ? { loopCheck: fileLoopCheck } : {}),
       errors: fileErrors,
     });
   }
@@ -659,6 +748,16 @@ export function runAudioVerify({
   const filesPassed = files.filter((f) => f.ok).length;
   const filesFailed = files.length - filesPassed;
   const ok = findings.length === 0;
+
+  let summaryLoopCheck;
+  if (loopCheck && files.length > 0) {
+    summaryLoopCheck = files.reduce((worst, f) => {
+      if (!f.loopCheck) return worst;
+      if (!worst) return f.loopCheck;
+      if (worst.passed && !f.loopCheck.passed) return f.loopCheck;
+      return f.loopCheck.loopClickDb > worst.loopClickDb ? f.loopCheck : worst;
+    }, null);
+  }
 
   const report = {
     $schema: AUDIO_VERIFY_REPORT_SCHEMA_URI,
@@ -676,6 +775,7 @@ export function runAudioVerify({
       noiseBandHz: [noiseBandHz[0], noiseBandHz[1]],
       maxClipRatio,
       maxDcOffset,
+      ...(loopCheck ? { loopCheck: true, maxLoopClickDb } : {}),
     },
     summary: {
       filesChecked: files.length,
@@ -683,6 +783,7 @@ export function runAudioVerify({
       filesFailed,
       errorCount: findings.length,
     },
+    ...(summaryLoopCheck ? { loopCheck: summaryLoopCheck } : {}),
     files,
     findings: findings.slice(0, 1000),
     warnings: warnings.slice(0, 200),

@@ -27,6 +27,7 @@ const REPORT_TOP_KEYS = new Set([
   'targetName',
   'thresholds',
   'summary',
+  'loopCheck',
   'files',
   'findings',
   'warnings',
@@ -41,6 +42,8 @@ const THRESHOLDS_KEYS = new Set([
   'noiseBandHz',
   'maxClipRatio',
   'maxDcOffset',
+  'loopCheck',
+  'maxLoopClickDb',
 ]);
 
 const SUMMARY_KEYS = new Set([
@@ -48,6 +51,16 @@ const SUMMARY_KEYS = new Set([
   'filesPassed',
   'filesFailed',
   'errorCount',
+]);
+
+const LOOP_CHECK_KEYS = new Set([
+  'enabled',
+  'loopClickDb',
+  'maxLoopClickDb',
+  'headRmsDb',
+  'tailRmsDb',
+  'sampleCount',
+  'passed',
 ]);
 
 const FILE_ENTRY_KEYS = new Set([
@@ -65,10 +78,30 @@ const FILE_ENTRY_KEYS = new Set([
   'peakFrequencyHz',
   'dcOffset',
   'clippedSampleRatio',
+  'loopCheck',
   'errors',
 ]);
 
 const FINDING_KEYS = new Set(['code', 'file', 'message']);
+
+function checkLoopCheck(val, ptr, c) {
+  if (!isPlainObject(val)) {
+    c.add(ptr, 'Expected loopCheck object');
+    return;
+  }
+  checkUnknownKeys(val, LOOP_CHECK_KEYS, ptr, c);
+  if (typeof val.enabled !== 'boolean') {
+    c.add(joinPointer(ptr, 'enabled'), 'Expected boolean');
+  }
+  checkNumberRange(val.loopClickDb, joinPointer(ptr, 'loopClickDb'), c, { min: -160, max: 0 });
+  checkNumberRange(val.maxLoopClickDb, joinPointer(ptr, 'maxLoopClickDb'), c, { min: -90, max: 0 });
+  checkNumberRange(val.headRmsDb, joinPointer(ptr, 'headRmsDb'), c, { min: -160, max: 24 });
+  checkNumberRange(val.tailRmsDb, joinPointer(ptr, 'tailRmsDb'), c, { min: -160, max: 24 });
+  checkNumberRange(val.sampleCount, joinPointer(ptr, 'sampleCount'), c, { min: 0, integer: true });
+  if (typeof val.passed !== 'boolean') {
+    c.add(joinPointer(ptr, 'passed'), 'Expected boolean');
+  }
+}
 
 function checkBandTuple(val, ptr, c) {
   if (!Array.isArray(val) || val.length !== 2) {
@@ -136,6 +169,16 @@ export function validateAudioVerifyReport(data) {
     checkBandTuple(data.thresholds.noiseBandHz, '/thresholds/noiseBandHz', c);
     checkNumberRange(data.thresholds.maxClipRatio, '/thresholds/maxClipRatio', c, { min: 0, max: 1 });
     checkNumberRange(data.thresholds.maxDcOffset, '/thresholds/maxDcOffset', c, { min: 0, max: 1 });
+    if (data.thresholds.loopCheck !== undefined && typeof data.thresholds.loopCheck !== 'boolean') {
+      c.add('/thresholds/loopCheck', 'Expected boolean');
+    }
+    if (data.thresholds.maxLoopClickDb !== undefined) {
+      checkNumberRange(data.thresholds.maxLoopClickDb, '/thresholds/maxLoopClickDb', c, { min: -90, max: 0 });
+    }
+  }
+
+  if (data.loopCheck !== undefined) {
+    checkLoopCheck(data.loopCheck, '/loopCheck', c);
   }
 
   if (!isPlainObject(data.summary)) {
@@ -176,6 +219,9 @@ export function validateAudioVerifyReport(data) {
       checkNumberRange(f.peakFrequencyHz, joinPointer(ptr, 'peakFrequencyHz'), c, { min: 0, max: 192000 });
       checkNumberRange(f.dcOffset, joinPointer(ptr, 'dcOffset'), c, { min: -2, max: 2 });
       checkNumberRange(f.clippedSampleRatio, joinPointer(ptr, 'clippedSampleRatio'), c, { min: 0, max: 1 });
+      if (f.loopCheck !== undefined) {
+        checkLoopCheck(f.loopCheck, joinPointer(ptr, 'loopCheck'), c);
+      }
       if (!Array.isArray(f.errors)) {
         c.add(joinPointer(ptr, 'errors'), 'Expected array of error codes');
       } else {

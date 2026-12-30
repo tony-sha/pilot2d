@@ -43,6 +43,7 @@ import { validateWebSmokeReport } from './schema/web-smoke.mjs';
 import { validateWebSmokeActions } from './schema/web-smoke-actions.mjs';
 import { validateShaderAuditReport } from './schema/shader-audit.mjs';
 import { validateAudioVerifyReport } from './schema/audio-verify.mjs';
+import { validateAudioSfxReport } from './schema/audio-sfx.mjs';
 import { validateSimFuzzReport } from './schema/sim-fuzz.mjs';
 import { validateWebPerfReport } from './schema/web-perf.mjs';
 import { validatePortraitLockReport } from './schema/portrait-lock.mjs';
@@ -74,6 +75,7 @@ import {
   remoteComfyDown,
 } from './asset/comfyui-remote.mjs';
 import { prepAudioAsset } from './audio/prep.mjs';
+import { runAudioSfx } from './asset/audio-sfx.mjs';
 import { evaluateRun } from './gate/evaluate.mjs';
 import { composeReport } from './visual/contact-sheet.mjs';
 import { runDoctor, runSetup } from './env/doctor.mjs';
@@ -110,7 +112,7 @@ Usage:
   pilot2d doctor [--host <sshHost>] [--remote-godot-bin <winPath>] [--busy-procs <csv>]
           [--allow-busy] [--dry-run] [--json]
   pilot2d setup <matting|godot> [--yes] [--dry-run] [--json]
-  pilot2d validate <art-bible|replay|gate|telemetry|art-gen-spec|art-gen-report|export-report|web-smoke-report|web-smoke-actions|web-perf-report|de-ai-rules|de-ai-report|font-subset-report|anim-report|anim-rig|anim-rig-report|anim-frame-data|sheet-ingest-report|motion-audit-report|level-collision|level-lint-report|shader-audit-report|audio-verify-report|sim-fuzz-report|portrait-lock-report|aesthetic-audit-report> <file> [--json]
+  pilot2d validate <art-bible|replay|gate|telemetry|art-gen-spec|art-gen-report|export-report|web-smoke-report|web-smoke-actions|web-perf-report|de-ai-rules|de-ai-report|font-subset-report|anim-report|anim-rig|anim-rig-report|anim-frame-data|sheet-ingest-report|motion-audit-report|level-collision|level-lint-report|shader-audit-report|audio-verify-report|audio-sfx-report|sim-fuzz-report|portrait-lock-report|aesthetic-audit-report> <file> [--json]
   pilot2d lint de-ai --project <dir> [--rules <file>] [--json]
   pilot2d aesthetic audit (--project <dir> | --input <file-or-dir>) [--screenshots <dir>]
           [--props-dir <rel>] [--backgrounds-dir <rel>] [--sprites-dir <rel>] [--out <outDir>]
@@ -133,7 +135,7 @@ Usage:
           [--mode <frames|parts>] [--part-names <csv>] [--key-color <#RRGGBB|auto>]
           [--matte <flood|chroma|none>] [--tolerance <24>] [--feather <18>] [--clean-pockets]
           [--fps <10>] [--name <animName>] [--anchor <bottom-center|center>] [--trim-height-lock]
-          [--slice-frames <range>] [--no-loop] [--treadmill-speed <120>] [--json]
+          [--slice-frames <range>] [--no-loop] [--treadmill-speed <120>] [--strict-joints] [--json]
   pilot2d anim audit-motion --frames-dir <dir> --actor-boxes <boxes.json> --out <outDir>
           [--min-displacement-px <24>] [--min-internal-diff-pct <2.5>] [--fps <10>] [--json]
   pilot2d font setup [--dry-run] [--json]
@@ -173,9 +175,11 @@ Usage:
           [--memory 4GiB] [--disk 12GiB] [--dry-run] [--json]
   pilot2d audio prep <input> --role <sfx|bgm|ambience> --out <dir>
           [--lufs -16] [--trim-silence] [--format wav|mp3|ogg] [--json]
+  pilot2d audio sfx --prompt "<desc>" --out <file.wav|ogg> [--count <1..5>]
+          [--no-prep] [--no-verify] [--earshot-bin <bin>] [--dry-run] [--json]
   pilot2d audio verify --input <file|dir> [--out <report.json>] [--min-lufs <-36>] [--max-lufs <-6>]
           [--max-true-peak <-1.0>] [--min-snr-db <6>] [--signal-band <80-4000>] [--noise-band <6000-18000>]
-          [--max-clip-ratio <0.005>] [--max-dc-offset <0.02>] [--json]
+          [--max-clip-ratio <0.005>] [--max-dc-offset <0.02>] [--loop-check] [--max-loop-click-db <-50>] [--json]
   pilot2d sim-fuzz --project <dir> --script <res://path/to/fuzz.gd> --runs <500> [--seed-start <1>]
           [--concurrency <auto|1..16>] [--max-softlocks <0>] [--max-runtime-errors <0>]
           [--require-outcome <name=minCount>]... [--timeout-ms <60000>] [--out <report.json>] [--dry-run] [--json]
@@ -267,6 +271,10 @@ function parseArgs(argv) {
           key === 'clean-pockets' ||
           key === 'trim-height-lock' ||
           key === 'no-loop' ||
+          key === 'no-prep' ||
+          key === 'no-verify' ||
+          key === 'loop-check' ||
+          key === 'strict-joints' ||
           key === 'help' ||
           next === undefined ||
           next.startsWith('--')
@@ -417,6 +425,9 @@ export async function runCli(argv) {
           ...(r.tools.chrome
             ? [`  chrome:       ${r.tools.chrome.found ? r.tools.chrome.version : 'not found'}`]
             : []),
+          ...(r.tools.earshot
+            ? [`  earshot:      ${r.tools.earshot.installed ? `installed (${r.tools.earshot.binary})` : 'not installed'} (${r.tools.earshot.location})`]
+            : []),
           ...(r.linuxVm
             ? [`  linux vm:     ${r.linuxVm.vmName} (${r.linuxVm.status})`]
             : []),
@@ -502,6 +513,7 @@ export async function runCli(argv) {
         'level-lint-report': validateLevelLintReport,
         'shader-audit-report': validateShaderAuditReport,
         'audio-verify-report': validateAudioVerifyReport,
+        'audio-sfx-report': validateAudioSfxReport,
         'sim-fuzz-report': validateSimFuzzReport,
         'portrait-lock-report': validatePortraitLockReport,
         'aesthetic-audit-report': validateAestheticAuditReport,
@@ -646,6 +658,7 @@ export async function runCli(argv) {
       const sliceFrames = flags.has('slice-frames') ? requireFlag(flags, 'slice-frames') : undefined;
       const loop = !flags.get('no-loop');
       const treadmillSpeed = parseFloatFlag(flags, 'treadmill-speed', 0, 2000) ?? 120;
+      const strictJoints = Boolean(flags.get('strict-joints'));
 
       const res = ingestSpriteSheet({
         inPath,
@@ -665,12 +678,17 @@ export async function runCli(argv) {
         sliceFrames,
         loop,
         treadmillSpeed,
+        strictJoints,
       });
-      emit(res.report, asJson, (r) =>
-        r.mode === 'parts'
-          ? `PASS anim sheet-ingest (parts): ${r.parts.length} part(s), contactSheet=${r.artifacts.partsContactSheet}, maxHalo=${r.maxHaloPct}%, pockets=${r.cleanedPocketCount}`
-          : `PASS anim sheet-ingest: ${r.name} (${r.frameCount} frames, cell=${r.cellSize[0]}x${r.cellSize[1]}, footDrift=${r.footYDriftPx}px, scaleJitter=${r.scaleJitterPct}%, maxHalo=${r.maxHaloPct}%, backend=${r.decodeBackend})`,
-      );
+      emit(res.report, asJson, (r) => {
+        if (r.mode === 'parts') {
+          const jp = r.jointPreview;
+          const base = `${r.ok ? 'PASS' : 'FAIL'} anim sheet-ingest (parts): ${r.parts.length} part(s), contactSheet=${r.artifacts.partsContactSheet}, rigPreview=${r.artifacts.partsRigPreview ?? 'n/a'}, joints=${jp ? `${jp.overlappingJoints}/${jp.jointsChecked} overlap, gaps=${jp.gapCount}` : 'n/a'}, maxHalo=${r.maxHaloPct}%, pockets=${r.cleanedPocketCount}`;
+          if (!jp || jp.gapWarnings.length === 0) return base;
+          return `${base}\n` + jp.gapWarnings.map((w) => `  - ${w}`).join('\n');
+        }
+        return `PASS anim sheet-ingest: ${r.name} (${r.frameCount} frames, cell=${r.cellSize[0]}x${r.cellSize[1]}, footDrift=${r.footYDriftPx}px, scaleJitter=${r.scaleJitterPct}%, maxHalo=${r.maxHaloPct}%, backend=${r.decodeBackend})`;
+      });
       return res.exitCode;
     }
 
@@ -1163,6 +1181,35 @@ export async function runCli(argv) {
       return 0;
     }
 
+    if (cmd === 'audio' && sub === 'sfx') {
+      const prompt = requireFlag(flags, 'prompt');
+      const outPath = requireFlag(flags, 'out');
+      const count = parseIntFlag(flags, 'count', 1, 5) ?? 1;
+      const noPrep = Boolean(flags.get('no-prep'));
+      const noVerify = Boolean(flags.get('no-verify'));
+      const earshotBin = flags.has('earshot-bin') ? requireFlag(flags, 'earshot-bin') : null;
+      const dryRun = Boolean(flags.get('dry-run'));
+
+      const res = runAudioSfx({
+        prompt,
+        outPath,
+        count,
+        noPrep,
+        noVerify,
+        earshotBin,
+        dryRun,
+      });
+      emit(res.report, asJson, (r) => {
+        if (r.dryRun) {
+          return `DRY-RUN audio sfx: outputs=[${r.outputFiles.join(', ')}] prep=${r.prepEnabled} verify=${r.verifyEnabled} earshot=${r.earshot.installed ? r.earshot.binary : 'missing'}`;
+        }
+        const base = `${r.ok ? 'PASS' : 'FAIL'} audio sfx: generated=${r.summary.generatedCount} prepared=${r.summary.preparedCount} verified=${r.summary.verifiedPassed}/${r.summary.verifiedPassed + r.summary.verifiedFailed}`;
+        if (r.ok) return base;
+        return `${base}\n` + r.findings.map((f) => `  - [${f.code}] ${f.file}: ${f.message}`).join('\n');
+      });
+      return res.exitCode;
+    }
+
     if (cmd === 'audio' && sub === 'verify') {
       const inputPath = requireFlag(flags, 'input');
       const outPath = flags.has('out') ? requireFlag(flags, 'out') : null;
@@ -1178,6 +1225,8 @@ export async function runCli(argv) {
         : [6000, 18000];
       const maxClipRatio = parseFloatFlag(flags, 'max-clip-ratio', 0, 1) ?? 0.005;
       const maxDcOffset = parseFloatFlag(flags, 'max-dc-offset', 0, 1) ?? 0.02;
+      const loopCheck = Boolean(flags.get('loop-check'));
+      const maxLoopClickDb = parseFloatFlag(flags, 'max-loop-click-db', -90, 0) ?? -50;
 
       const res = runAudioVerify({
         inputPath,
@@ -1190,6 +1239,8 @@ export async function runCli(argv) {
         noiseBandHz,
         maxClipRatio,
         maxDcOffset,
+        loopCheck,
+        maxLoopClickDb,
       });
       emit(res.report, asJson, (r) => {
         const base = `${r.ok ? 'PASS' : 'FAIL'} audio verify: ${r.summary.filesPassed}/${r.summary.filesChecked} passed, errors=${r.summary.errorCount}`;

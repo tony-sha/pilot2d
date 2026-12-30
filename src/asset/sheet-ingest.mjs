@@ -40,6 +40,7 @@ export const SHEET_MAX_CELL_DIM = 4096;
 export const SHEET_INGEST_REPORT_FILE = 'sheet-ingest-report.json';
 export const PARTS_MANIFEST_FILE = 'parts-manifest.json';
 export const PARTS_CONTACT_SHEET_FILE = 'parts-contact-sheet.png';
+export const PARTS_RIG_PREVIEW_FILE = 'parts-rig-preview.png';
 
 const GRID_RE = /^(\d{1,2})x(\d{1,2})$/i;
 const RANGE_TOKEN_RE = /^(\d+)(?:(?:\.\.|-)(\d+))?$/;
@@ -675,6 +676,496 @@ function drawPartsContactSheet(partEntries, name) {
   return sheet;
 }
 
+function drawCircleRing(img, cx, cy, radius, color, thickness = 2) {
+  const rOuter = radius + thickness * 0.5;
+  const rInner = Math.max(0, radius - thickness * 0.5);
+  const rOuter2 = rOuter * rOuter;
+  const rInner2 = rInner * rInner;
+  const x0 = Math.max(0, Math.floor(cx - rOuter - 1));
+  const x1 = Math.min(img.width - 1, Math.ceil(cx + rOuter + 1));
+  const y0 = Math.max(0, Math.floor(cy - rOuter - 1));
+  const y1 = Math.min(img.height - 1, Math.ceil(cy + rOuter + 1));
+  const sa = color[3] / 255;
+  for (let y = y0; y <= y1; y += 1) {
+    const dy = y - cy;
+    for (let x = x0; x <= x1; x += 1) {
+      const dx = x - cx;
+      const d2 = dx * dx + dy * dy;
+      if (d2 >= rInner2 && d2 <= rOuter2) {
+        const di = (y * img.width + x) * 4;
+        const da = img.data[di + 3] / 255;
+        const outA = sa + da * (1 - sa);
+        if (outA <= 0) continue;
+        img.data[di] = Math.round((color[0] * sa + img.data[di] * da * (1 - sa)) / outA);
+        img.data[di + 1] = Math.round((color[1] * sa + img.data[di + 1] * da * (1 - sa)) / outA);
+        img.data[di + 2] = Math.round((color[2] * sa + img.data[di + 2] * da * (1 - sa)) / outA);
+        img.data[di + 3] = Math.round(outA * 255);
+      }
+    }
+  }
+}
+
+function sampleAlphaAtWorld(placed, wx, wy) {
+  const lx = Math.round(wx - placed.worldX);
+  const ly = Math.round(wy - placed.worldY);
+  const { width, height, data } = placed.entry.image;
+  if (lx < 0 || ly < 0 || lx >= width || ly >= height) return 0;
+  return data[(ly * width + lx) * 4 + 3];
+}
+
+function sampleRgbaAtWorld(placed, wx, wy) {
+  const lx = Math.round(wx - placed.worldX);
+  const ly = Math.round(wy - placed.worldY);
+  const { width, height, data } = placed.entry.image;
+  if (lx < 0 || ly < 0 || lx >= width || ly >= height) return [0, 0, 0, 0];
+  const idx = (ly * width + lx) * 4;
+  return [data[idx], data[idx + 1], data[idx + 2], data[idx + 3]];
+}
+
+function getPartOpaqueBounds(entry) {
+  const fg = measureForeground(entry.image, { bboxAlpha: 16 });
+  if (!fg) {
+    return {
+      minX: 0,
+      minY: 0,
+      maxX: Math.max(0, entry.image.width - 1),
+      maxY: Math.max(0, entry.image.height - 1),
+      w: entry.image.width,
+      h: entry.image.height,
+      area: 0,
+    };
+  }
+  return {
+    minX: fg.minX,
+    minY: fg.minY,
+    maxX: fg.maxX,
+    maxY: fg.maxY,
+    w: fg.bbox[2],
+    h: fg.bbox[3],
+    area: fg.fgCount,
+  };
+}
+
+function resolveSocketForPart(partName, anchorPlaced, placedByName, genericIdx) {
+  const lower = partName.toLowerCase();
+  const aB = anchorPlaced.bounds;
+  const aLeft = anchorPlaced.worldX + aB.minX;
+  const aRight = anchorPlaced.worldX + aB.maxX;
+  const aTop = anchorPlaced.worldY + aB.minY;
+  const aBot = anchorPlaced.worldY + aB.maxY;
+  const aCx = (aLeft + aRight) * 0.5;
+  const aCy = (aTop + aBot) * 0.5;
+
+  const headParent = [...placedByName.entries()].find(([k]) => /(?:^|[_-])head(?:[_-]|$)|^head/.test(k))?.[1];
+  const tailBaseParent = [...placedByName.entries()].find(([k]) => /tail_base|^tail$/.test(k))?.[1];
+
+  if (/(?:^|[_-])ear(?:[_-]|$)|^ear/.test(lower)) {
+    const parent = headParent ?? anchorPlaced;
+    const pB = parent.bounds;
+    const isRight = /[_-]r(?:$|[_-])|right/.test(lower);
+    return {
+      parent,
+      sx: parent.worldX + pB.minX + pB.w * (isRight ? 0.72 : 0.28),
+      sy: parent.worldY + pB.minY + pB.h * 0.16,
+      z: 35,
+      priority: 8,
+    };
+  }
+  if (/(?:^|[_-])(?:head|neck|helmet|crest|jaw)(?:[_-]|$)|head/.test(lower)) {
+    return {
+      parent: anchorPlaced,
+      sx: aCx - aB.w * 0.28,
+      sy: aTop + aB.h * 0.16,
+      z: 30,
+      priority: 1,
+    };
+  }
+  if (/leg[_-]?fl|fore[_-]?l/.test(lower)) {
+    return { parent: anchorPlaced, sx: aCx - aB.w * 0.20, sy: aBot - aB.h * 0.16, z: 26, priority: 2 };
+  }
+  if (/leg[_-]?fr|fore[_-]?r/.test(lower)) {
+    return { parent: anchorPlaced, sx: aCx - aB.w * 0.36, sy: aBot - aB.h * 0.14, z: 12, priority: 6 };
+  }
+  if (/leg[_-]?bl|hind[_-]?l/.test(lower)) {
+    return { parent: anchorPlaced, sx: aCx + aB.w * 0.34, sy: aBot - aB.h * 0.16, z: 8, priority: 3 };
+  }
+  if (/leg[_-]?br|hind[_-]?r/.test(lower)) {
+    return { parent: anchorPlaced, sx: aCx + aB.w * 0.18, sy: aBot - aB.h * 0.14, z: 22, priority: 7 };
+  }
+  if (/arm[_-]?l/.test(lower)) {
+    return { parent: anchorPlaced, sx: aLeft + aB.w * 0.16, sy: aTop + aB.h * 0.28, z: 28, priority: 2 };
+  }
+  if (/arm[_-]?r/.test(lower)) {
+    return { parent: anchorPlaced, sx: aRight - aB.w * 0.16, sy: aTop + aB.h * 0.28, z: 14, priority: 3 };
+  }
+  if (/wing[_-]?l|^wing$/.test(lower)) {
+    return { parent: anchorPlaced, sx: aLeft + aB.w * 0.22, sy: aTop + aB.h * 0.20, z: 4, priority: 4 };
+  }
+  if (/wing[_-]?r/.test(lower)) {
+    return { parent: anchorPlaced, sx: aRight - aB.w * 0.22, sy: aTop + aB.h * 0.20, z: 3, priority: 5 };
+  }
+  if (/tail[_-]?tip/.test(lower)) {
+    const parent = tailBaseParent ?? anchorPlaced;
+    if (parent !== anchorPlaced) {
+      const pB = parent.bounds;
+      return {
+        parent,
+        sx: parent.worldX + pB.maxX - pB.w * 0.12,
+        sy: parent.worldY + pB.minY + pB.h * 0.50,
+        z: 7,
+        priority: 5,
+      };
+    }
+    return { parent: anchorPlaced, sx: aRight - aB.w * 0.10, sy: aCy, z: 7, priority: 5 };
+  }
+  if (/tail/.test(lower)) {
+    return { parent: anchorPlaced, sx: aRight - aB.w * 0.12, sy: aCy, z: 6, priority: 4 };
+  }
+  if (/(?:^|[_-])(?:leg|limb)(?:[_-]|$)|leg|limb/.test(lower)) {
+    const offset = ((genericIdx % 3) - 1) * aB.w * 0.26;
+    return { parent: anchorPlaced, sx: aCx + offset, sy: aBot - aB.h * 0.14, z: 20, priority: 5 };
+  }
+  return {
+    parent: anchorPlaced,
+    sx: aCx + ((genericIdx % 3) - 1) * aB.w * 0.18,
+    sy: aCy,
+    z: 18,
+    priority: 10,
+  };
+}
+
+/**
+ * Pure-Node 2-panel studio rig preview (`parts-rig-preview.png`):
+ *   - Left panel: ASSEMBLED REST POSE anchored on `torso` (or largest central part)
+ *   - Right panel: 200% JOINT ZOOM (up to 4 joints, gap warnings prioritized)
+ */
+function drawPartsRigPreview(partEntries, name) {
+  const width = 1040;
+  const height = 560;
+  const headerH = 48;
+  const footerH = 24;
+  const canvas = createImage(width, height, [14, 18, 25, 255]);
+
+  // Select anchor part (torso preferred, else largest foreground area)
+  const boundsList = partEntries.map((entry) => ({ entry, bounds: getPartOpaqueBounds(entry) }));
+  let anchorItem = boundsList.find((it) => /(?:^|[_-])torso(?:[_-]|$)|^torso/.test(it.entry.name.toLowerCase()));
+  if (!anchorItem) {
+    anchorItem = boundsList.reduce((best, cur) => (cur.bounds.area > best.bounds.area ? cur : best), boundsList[0]);
+  }
+
+  const placedByName = new Map();
+  const anchorPlaced = {
+    entry: anchorItem.entry,
+    bounds: anchorItem.bounds,
+    worldX: -anchorItem.entry.image.width * 0.5,
+    worldY: -anchorItem.entry.image.height * 0.5,
+    z: 16,
+  };
+  placedByName.set(anchorItem.entry.name, anchorPlaced);
+
+  // Order sibling parts so parents (head, tail_base) resolve before chained children (ear, tail_tip)
+  const siblings = boundsList.filter((it) => it.entry.name !== anchorItem.entry.name);
+  siblings.sort((a, b) => {
+    const rank = (nm) => {
+      const l = nm.toLowerCase();
+      if (/head/.test(l)) return 1;
+      if (/tail_base|^tail$/.test(l)) return 2;
+      if (/ear/.test(l)) return 4;
+      if (/tail_tip/.test(l)) return 5;
+      return 3;
+    };
+    return rank(a.entry.name) - rank(b.entry.name);
+  });
+
+  const joints = [];
+  let genericIdx = 0;
+  for (const item of siblings) {
+    const sock = resolveSocketForPart(item.entry.name, anchorPlaced, placedByName, genericIdx);
+    genericIdx += 1;
+    const worldX = sock.sx - item.entry.pivotPx[0];
+    const worldY = sock.sy - item.entry.pivotPx[1];
+    const placed = {
+      entry: item.entry,
+      bounds: item.bounds,
+      worldX,
+      worldY,
+      z: sock.z,
+    };
+    placedByName.set(item.entry.name, placed);
+    joints.push({
+      child: placed,
+      parent: sock.parent,
+      x: sock.sx,
+      y: sock.sy,
+      priority: sock.priority,
+    });
+  }
+
+  // Evaluate pixel-level solid alpha overlap around each joint pivot
+  const checkRadius = 5;
+  const alphaSolid = 32;
+  let overlappingJoints = 0;
+  let gapCount = 0;
+  const gapWarnings = [];
+
+  joints.forEach((j, idx) => {
+    let parentPx = 0;
+    let childPx = 0;
+    let overlapPx = 0;
+    for (let dy = -checkRadius; dy <= checkRadius; dy += 1) {
+      for (let dx = -checkRadius; dx <= checkRadius; dx += 1) {
+        if (dx * dx + dy * dy > checkRadius * checkRadius) continue;
+        const pa = sampleAlphaAtWorld(j.parent, j.x + dx, j.y + dy);
+        const ca = sampleAlphaAtWorld(j.child, j.x + dx, j.y + dy);
+        if (pa >= alphaSolid) parentPx += 1;
+        if (ca >= alphaSolid) childPx += 1;
+        if (pa >= alphaSolid && ca >= alphaSolid) overlapPx += 1;
+      }
+    }
+    j.parentPx = parentPx;
+    j.childPx = childPx;
+    j.overlapPx = overlapPx;
+    j.overlapping = overlapPx >= 3;
+    j.id = `J${idx + 1}`;
+    if (j.overlapping) {
+      overlappingJoints += 1;
+    } else {
+      gapCount += 1;
+      gapWarnings.push(
+        `PARTS_JOINT_GAP: ${j.child.entry.name}->${j.parent.entry.name} has no solid alpha overlap at pivot (parentPx=${parentPx}, childPx=${childPx}, overlapPx=${overlapPx})`,
+      );
+    }
+  });
+
+  // Header
+  const accent = gapCount > 0 ? [244, 63, 94, 255] : [52, 211, 153, 255];
+  fillRect(canvas, 0, 0, width, headerH, [10, 13, 19, 255]);
+  fillRect(canvas, 0, headerH - 2, width, 2, accent);
+  drawText(canvas, `PARTS RIG PREVIEW  ${name.slice(0, 18).toUpperCase()}`, 16, 10, [240, 244, 250, 255], 2);
+  drawText(
+    canvas,
+    `${partEntries.length} PARTS  |  ${joints.length} JOINTS  |  OVERLAP:${overlappingJoints}  |  GAPS:${gapCount}  |  EMERALD=SOLID OVERLAP  RED=AIR GAP`,
+    16,
+    31,
+    gapCount > 0 ? [253, 164, 175, 255] : [148, 245, 172, 255],
+    1,
+  );
+
+  // Panel frames
+  const leftX = 16;
+  const panelY = 62;
+  const panelH = 464;
+  const subH = 24;
+  const leftW = 500;
+  const rightX = leftX + leftW + 16;
+  const rightW = width - rightX - 16;
+
+  // Left Panel — ASSEMBLED REST POSE
+  fillRect(canvas, leftX, panelY, leftW, subH, [20, 26, 36, 255]);
+  drawText(canvas, 'ASSEMBLED REST POSE', leftX + 10, panelY + 8, [226, 232, 240, 255], 1);
+  const vpX = leftX;
+  const vpY = panelY + subH;
+  const vpW = leftW;
+  const vpH = panelH - subH;
+
+  // Subtle dark studio grid
+  fillRect(canvas, vpX, vpY, vpW, vpH, [22, 27, 37, 255]);
+  for (let gx = vpX + 24; gx < vpX + vpW; gx += 24) {
+    fillRect(canvas, gx, vpY, 1, vpH, [31, 38, 52, 255]);
+  }
+  for (let gy = vpY + 24; gy < vpY + vpH; gy += 24) {
+    fillRect(canvas, vpX, gy, vpW, 1, [31, 38, 52, 255]);
+  }
+
+  // Compute bounding box of assembled parts
+  const allPlaced = [...placedByName.values()].sort((a, b) => a.z - b.z);
+  let minWx = Infinity;
+  let minWy = Infinity;
+  let maxWx = -Infinity;
+  let maxWy = -Infinity;
+  for (const p of allPlaced) {
+    minWx = Math.min(minWx, p.worldX);
+    minWy = Math.min(minWy, p.worldY);
+    maxWx = Math.max(maxWx, p.worldX + p.entry.image.width);
+    maxWy = Math.max(maxWy, p.worldY + p.entry.image.height);
+  }
+  for (const j of joints) {
+    minWx = Math.min(minWx, j.x - 10);
+    minWy = Math.min(minWy, j.y - 10);
+    maxWx = Math.max(maxWx, j.x + 10);
+    maxWy = Math.max(maxWy, j.y + 10);
+  }
+  const rigW = Math.max(1, maxWx - minWx);
+  const rigH = Math.max(1, maxWy - minWy);
+  const pad = 34;
+  const leftScale = Math.min((vpW - pad * 2) / rigW, (vpH - pad * 2) / rigH, 4.0);
+  const rigCenterX = (minWx + maxWx) * 0.5;
+  const rigCenterY = (minWy + maxWy) * 0.5;
+  const toScreenX = (wx) => Math.round(vpX + vpW * 0.5 + (wx - rigCenterX) * leftScale);
+  const toScreenY = (wy) => Math.round(vpY + vpH * 0.5 + (wy - rigCenterY) * leftScale);
+
+  // Draw assembled parts in z-order
+  for (const p of allPlaced) {
+    blitAlphaOver(canvas, p.entry.image, toScreenX(p.worldX), toScreenY(p.worldY), leftScale);
+  }
+
+  // Draw joint bone guides, crosshairs, and overlap/gap indicators
+  for (const j of joints) {
+    const sx = toScreenX(j.x);
+    const sy = toScreenY(j.y);
+    const pcx = toScreenX(j.parent.worldX + j.parent.entry.image.width * 0.5);
+    const pcy = toScreenY(j.parent.worldY + j.parent.entry.image.height * 0.5);
+    drawLine(canvas, pcx, pcy, sx, sy, [148, 163, 184, 120]);
+
+    if (j.overlapping) {
+      fillRect(canvas, sx - 9, sy, 19, 1, [52, 211, 153, 255]);
+      fillRect(canvas, sx, sy - 9, 1, 19, [52, 211, 153, 255]);
+      fillRect(canvas, sx - 2, sy - 2, 5, 5, [16, 185, 129, 255]);
+    } else {
+      drawCircleRing(canvas, sx, sy, 11, [244, 63, 94, 255], 2);
+      fillRect(canvas, sx - 7, sy, 15, 1, [251, 113, 133, 255]);
+      fillRect(canvas, sx, sy - 7, 1, 15, [251, 113, 133, 255]);
+    }
+    const bx = Math.min(vpX + vpW - 22, Math.max(vpX + 4, sx + 8));
+    const by = Math.min(vpY + vpH - 14, Math.max(vpY + 4, sy - 12));
+    fillRect(canvas, bx - 2, by - 2, 18, 11, [10, 13, 19, 215]);
+    drawText(canvas, j.id, bx, by, j.overlapping ? [110, 231, 183, 255] : [253, 164, 175, 255], 1);
+  }
+  strokeRect(canvas, leftX, panelY, leftW, panelH, [56, 70, 92, 255], 2);
+
+  // Right Panel — 200% JOINT ZOOM (up to 4 joints, gaps prioritized)
+  fillRect(canvas, rightX, panelY, rightW, subH, [20, 26, 36, 255]);
+  drawText(canvas, '200% JOINT ZOOM (TOP 4 JOINTS)', rightX + 10, panelY + 8, [226, 232, 240, 255], 1);
+  fillRect(canvas, rightX, panelY + subH, rightW, panelH - subH, [16, 20, 28, 255]);
+
+  const zoomCandidates = [...joints].sort((a, b) => {
+    if (a.overlapping !== b.overlapping) return a.overlapping ? 1 : -1;
+    return a.priority - b.priority;
+  }).slice(0, 4);
+
+  const cardPad = 12;
+  const cardW = Math.floor((rightW - cardPad * 3) / 2);
+  const cardH = Math.floor((panelH - subH - cardPad * 3) / 2);
+  const cardLabelH = 34;
+  const cropScreenH = cardH - cardLabelH;
+  const zoomScale = Math.max(2, Math.min(6, leftScale * 2));
+
+  if (zoomCandidates.length === 0) {
+    drawText(canvas, 'NO SIBLING JOINTS TO INSPECT', rightX + 120, panelY + 230, [148, 163, 184, 255], 1);
+  } else {
+    zoomCandidates.forEach((j, idx) => {
+      const col = idx % 2;
+      const row = Math.floor(idx / 2);
+      const cx0 = rightX + cardPad + col * (cardW + cardPad);
+      const cy0 = panelY + subH + cardPad + row * (cardH + cardPad);
+      const halfSpanW = cardW / (2 * zoomScale);
+      const halfSpanH = cropScreenH / (2 * zoomScale);
+
+      for (let py = 0; py < cropScreenH; py += 1) {
+        const wy = j.y - halfSpanH + py / zoomScale;
+        const dstY = cy0 + py;
+        for (let px = 0; px < cardW; px += 1) {
+          const wx = j.x - halfSpanW + px / zoomScale;
+          const dstX = cx0 + px;
+          const light = (Math.floor(px / 10) + Math.floor(py / 10)) % 2 === 0;
+          let r = light ? 44 : 34;
+          let g = light ? 50 : 40;
+          let b = light ? 62 : 52;
+
+          const pCol = sampleRgbaAtWorld(j.parent, wx, wy);
+          const cCol = sampleRgbaAtWorld(j.child, wx, wy);
+          const pA = pCol[3] / 255;
+          const cA = cCol[3] / 255;
+          if (pA > 0) {
+            r = Math.round(pCol[0] * pA + r * (1 - pA));
+            g = Math.round(pCol[1] * pA + g * (1 - pA));
+            b = Math.round(pCol[2] * pA + b * (1 - pA));
+          }
+          if (cA > 0) {
+            r = Math.round(cCol[0] * cA + r * (1 - cA));
+            g = Math.round(cCol[1] * cA + g * (1 - cA));
+            b = Math.round(cCol[2] * cA + b * (1 - cA));
+          }
+
+          const distW = Math.hypot(wx - j.x, wy - j.y);
+          const bothSolid = pCol[3] >= alphaSolid && cCol[3] >= alphaSolid;
+          if (bothSolid) {
+            // Emerald tint on overlapping parent+child pixels
+            r = Math.round(r * 0.42 + 16 * 0.58);
+            g = Math.round(g * 0.42 + 185 * 0.58);
+            b = Math.round(b * 0.42 + 129 * 0.58);
+          } else if (distW <= checkRadius) {
+            // Highlight transparent air / single-layer gap inside check zone
+            const isAir = pCol[3] < alphaSolid && cCol[3] < alphaSolid;
+            if (!j.overlapping && (isAir || pCol[3] < alphaSolid || cCol[3] < alphaSolid)) {
+              r = Math.round(r * 0.35 + 244 * 0.65);
+              g = Math.round(g * 0.35 + 63 * 0.65);
+              b = Math.round(b * 0.35 + 94 * 0.65);
+            }
+          }
+
+          const di = (dstY * width + dstX) * 4;
+          canvas.data[di] = r;
+          canvas.data[di + 1] = g;
+          canvas.data[di + 2] = b;
+          canvas.data[di + 3] = 255;
+        }
+      }
+
+      const midX = cx0 + Math.floor(cardW / 2);
+      const midY = cy0 + Math.floor(cropScreenH / 2);
+      const ringR = Math.round(checkRadius * zoomScale);
+      drawCircleRing(canvas, midX, midY, ringR, j.overlapping ? [52, 211, 153, 210] : [244, 63, 94, 240], 2);
+      fillRect(canvas, midX - 10, midY, 21, 1, [248, 250, 252, 220]);
+      fillRect(canvas, midX, midY - 10, 1, 21, [248, 250, 252, 220]);
+
+      const ly = cy0 + cropScreenH;
+      fillRect(canvas, cx0, ly, cardW, cardLabelH, [20, 26, 36, 255]);
+      drawText(
+        canvas,
+        `${j.id} ${j.child.entry.name.slice(0, 10).toUpperCase()}->${j.parent.entry.name.slice(0, 8).toUpperCase()}`,
+        cx0 + 8,
+        ly + 7,
+        [236, 240, 248, 255],
+        1,
+      );
+      drawText(
+        canvas,
+        j.overlapping ? `OVERLAP ${j.overlapPx}PX` : `AIR GAP (${j.overlapPx}PX)`,
+        cx0 + 8,
+        ly + 20,
+        j.overlapping ? [110, 231, 183, 255] : [253, 164, 175, 255],
+        1,
+      );
+      strokeRect(canvas, cx0, cy0, cardW, cardH, j.overlapping ? [16, 185, 129, 220] : [244, 63, 94, 240], 2);
+    });
+  }
+  strokeRect(canvas, rightX, panelY, rightW, panelH, [56, 70, 92, 255], 2);
+
+  // Footer
+  const fy = height - footerH;
+  fillRect(canvas, 0, fy, width, footerH, [10, 13, 19, 255]);
+  drawText(
+    canvas,
+    `ANCHOR: ${anchorItem.entry.name.toUpperCase()}  |  PIVOT CHECK RADIUS: ${checkRadius}PX  |  ALPHA>=${alphaSolid}  |  ZOOM: ${zoomScale.toFixed(1)}X`,
+    16,
+    fy + 8,
+    [148, 163, 184, 255],
+    1,
+  );
+
+  return {
+    image: canvas,
+    jointPreview: {
+      file: PARTS_RIG_PREVIEW_FILE,
+      jointsChecked: joints.length,
+      overlappingJoints,
+      gapCount,
+      gapWarnings,
+    },
+  };
+}
+
 /**
  * Ingest a multi-frame sprite sheet (`.png`/`.jpg`/`.jpeg`/`.webp`), slice cells,
  * apply per-frame matting, lock scale & foot baseline (or slice individual cutout parts
@@ -698,6 +1189,7 @@ export function ingestSpriteSheet({
   sliceFrames,
   loop = true,
   treadmillSpeed = 120,
+  strictJoints = false,
 } = {}) {
   if (!ALLOWED_SHEET_MODES.includes(mode)) {
     throw new Pilot2DError(
@@ -850,7 +1342,13 @@ export function ingestSpriteSheet({
     }
 
     ensureDir(safeOutDir);
-    for (const rel of [...partFilesRel, PARTS_MANIFEST_FILE, PARTS_CONTACT_SHEET_FILE, SHEET_INGEST_REPORT_FILE]) {
+    for (const rel of [
+      ...partFilesRel,
+      PARTS_MANIFEST_FILE,
+      PARTS_CONTACT_SHEET_FILE,
+      PARTS_RIG_PREVIEW_FILE,
+      SHEET_INGEST_REPORT_FILE,
+    ]) {
       resolveContainedPath(safeOutDir, rel, { mustExist: false, rejectSymlinkLeaf: true });
     }
     for (let i = 0; i < partEntries.length; i += 1) {
@@ -860,12 +1358,18 @@ export function ingestSpriteSheet({
     const contactSheet = drawPartsContactSheet(partEntries, safeName);
     writeFileContained(safeOutDir, PARTS_CONTACT_SHEET_FILE, encodePng(contactSheet));
 
+    const rigPreviewResult = drawPartsRigPreview(partEntries, safeName);
+    writeFileContained(safeOutDir, PARTS_RIG_PREVIEW_FILE, encodePng(rigPreviewResult.image));
+    const jointPreview = rigPreviewResult.jointPreview;
+    const ok = strictJoints ? jointPreview.gapCount === 0 : true;
+
     const manifest = {
       name: safeName,
       mode: 'parts',
       partCount: partRecords.length,
       parts: partRecords,
       contactSheet: PARTS_CONTACT_SHEET_FILE,
+      rigPreview: PARTS_RIG_PREVIEW_FILE,
     };
     writeFileContained(safeOutDir, PARTS_MANIFEST_FILE, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
 
@@ -873,7 +1377,7 @@ export function ingestSpriteSheet({
       $schema: SHEET_INGEST_REPORT_SCHEMA_URI,
       schemaVersion: 1,
       createdAt: new Date().toISOString(),
-      ok: true,
+      ok,
       mode: 'parts',
       name: safeName,
       sourceExt,
@@ -893,9 +1397,11 @@ export function ingestSpriteSheet({
         parts: partFilesRel,
         partsManifest: PARTS_MANIFEST_FILE,
         partsContactSheet: PARTS_CONTACT_SHEET_FILE,
+        partsRigPreview: PARTS_RIG_PREVIEW_FILE,
         report: SHEET_INGEST_REPORT_FILE,
       },
       parts: partRecords,
+      jointPreview,
     };
 
     const validation = validateSheetIngestReport(partsReport);
@@ -907,7 +1413,7 @@ export function ingestSpriteSheet({
       );
     }
     writeFileContained(safeOutDir, SHEET_INGEST_REPORT_FILE, JSON.stringify(partsReport, null, 2) + '\n', 'utf8');
-    return { report: partsReport, exitCode: 0 };
+    return { report: partsReport, exitCode: ok ? 0 : 1 };
   }
 
   // 2. Scale normalization (--trim-height-lock)
