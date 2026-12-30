@@ -147,14 +147,15 @@ void fragment() {
   }
 });
 
-test('B1: shader audit enforces templates/godot4-2d screen-texture budget (1 fails, 2 passes)', () => {
+test('B1: shader audit enforces templates/godot4-2d screen-texture budget (1 fails, 3 passes)', () => {
   const templatesDir = path.resolve('templates/godot4-2d');
   const failRes = runShaderAudit({ projectDir: templatesDir, maxScreenTexturePasses: 1 });
   assert.equal(failRes.exitCode, 1);
   assert.ok(failRes.report.findings.some((f) => f.code === 'SHADER_SCREEN_TEXTURE_BUDGET'));
-  assert.equal(failRes.report.summary.screenTexturePasses, 2);
+  // timeline_ripple + woodcut_accent_post + P8 pilot2d_cinema_grade = 3 distinct screen-texture shaders
+  assert.equal(failRes.report.summary.screenTexturePasses, 3);
 
-  const passRes = runShaderAudit({ projectDir: templatesDir, maxScreenTexturePasses: 2 });
+  const passRes = runShaderAudit({ projectDir: templatesDir, maxScreenTexturePasses: 3 });
   assert.equal(passRes.exitCode, 0, JSON.stringify(passRes.report.findings));
   assert.equal(validateShaderAuditReport(passRes.report).ok, true);
 });

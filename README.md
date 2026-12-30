@@ -76,6 +76,12 @@ Run real Godot 4.8 gameplay replays without ever stealing OS focus, inspect high
 - **Godot 4 living performance rigs**: `locomotion_2d.gd`, `secondary_motion_2d.gd`, and `quadruped_rig_2d.gd` (with opt-in `shoulder_max_offset_x` pivot clamp for rounded cutout shoulders) auto-copied by `pilot2d init --template godot4-2d`.
 - **Deterministic `aesthetic audit` precedence & `pilot2d --version`**: strict `screenshots -> sprites -> props -> backgrounds` bucket deduplication and dynamic `0.2.0` version output.
 
+## Presentation & Juice Layer (P8)
+
+- **`pilot2d asset normal-map`**: zero-dependency spherical-dome EDT + interior-clamped 3×3 Sobel tangent-space normal-map generator (`--volume`, `--detail`, `--strength`, `--bevel-px`, `--invert-y`), preserving source alpha with neutral `(128, 128, 255)` exterior and schema-validated `normal-map-report.json` (`pilot2d validate normal-map-report <file>`).
+- **WebGL2 Compatibility-safe cinema shaders**: `pilot2d_cinema_grade.gdshader` (1 `hint_screen_texture` pass, 9 taps), `pilot2d_sprite_rim_light.gdshader` (strictly directional lit-side rim + native `void light()` `PointLight2D` normal-map shading + dual-channel focus highlight), and `pilot2d_transition.gdshader` (`fade`, `iris`, `cinema_wipe`, `ink_dissolve`, 0 screen taps).
+- **Drop-in `pilot2d_presentation/` GDScript suite** (installed by `pilot2d init --template godot4-2d`): `Pilot2DAtmosphere2D` (5 moods including `darkroom_safelight`, bokeh ambient particles, `attach_lit_sprite`), `Pilot2DCameraRig2D`, `Pilot2DJuiceDirector2D` (real-time hitstop with guaranteed restore, eye-safe `flash_exposure`, NaN/spike-safe `AnalyticalSpring`), `Pilot2DVfx2D` (rings, sparks, dust, tapered motion ribbons), `Pilot2DTransitionLayer`, `Pilot2DUIPolish` (`FOCUS_NONE`, explicit 4-state editorial themes, `TypewriterBox` with font-independent vector caret), `Pilot2DPortraitStage2D`, and `Pilot2DFoleyPlayer2D`.
+
 ---
 
 ## 60-Second Quickstart (100% Original MIT Art)

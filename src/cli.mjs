@@ -66,6 +66,8 @@ import { decodePng, encodePng } from './imaging/png.mjs';
 import { applyMatte } from './imaging/matte.mjs';
 import { applyPaletteCalibration } from './imaging/palette.mjs';
 import { generateNormalMap } from './imaging/normal-map.mjs';
+import { readJsonNoSymlinkSafe, runAssetNormalMap } from './asset/normal-map.mjs';
+import { validateNormalMapReport } from './schema/normal-map.mjs';
 import { buildResPath, formatCanvasTextureTres } from './imaging/godot-resources.mjs';
 import { buildPairedAtlas } from './imaging/atlas.mjs';
 import { runArtGen } from './asset/art-gen.mjs';
@@ -112,7 +114,7 @@ Usage:
   pilot2d doctor [--host <sshHost>] [--remote-godot-bin <winPath>] [--busy-procs <csv>]
           [--allow-busy] [--dry-run] [--json]
   pilot2d setup <matting|godot> [--yes] [--dry-run] [--json]
-  pilot2d validate <art-bible|replay|gate|telemetry|art-gen-spec|art-gen-report|export-report|web-smoke-report|web-smoke-actions|web-perf-report|de-ai-rules|de-ai-report|font-subset-report|anim-report|anim-rig|anim-rig-report|anim-frame-data|sheet-ingest-report|motion-audit-report|level-collision|level-lint-report|shader-audit-report|audio-verify-report|audio-sfx-report|sim-fuzz-report|portrait-lock-report|aesthetic-audit-report> <file> [--json]
+  pilot2d validate <art-bible|replay|gate|telemetry|art-gen-spec|art-gen-report|export-report|web-smoke-report|web-smoke-actions|web-perf-report|de-ai-rules|de-ai-report|font-subset-report|anim-report|anim-rig|anim-rig-report|anim-frame-data|sheet-ingest-report|motion-audit-report|level-collision|level-lint-report|shader-audit-report|audio-verify-report|audio-sfx-report|sim-fuzz-report|portrait-lock-report|aesthetic-audit-report|normal-map-report> <file> [--json]
   pilot2d lint de-ai --project <dir> [--rules <file>] [--json]
   pilot2d aesthetic audit (--project <dir> | --input <file-or-dir>) [--screenshots <dir>]
           [--props-dir <rel>] [--backgrounds-dir <rel>] [--sprites-dir <rel>] [--out <outDir>]
@@ -168,6 +170,9 @@ Usage:
   pilot2d asset portrait-lock --base <base.png> --variants <v1.png,v2.png,...> --out <outDir>
           [--mode <patch|verify>] [--canvas <WxH>] [--eye-line-y <px|0..1>] [--face-roi <x,y,w,h>]
           [--feather <4>] [--max-outside-delta <0>] [--no-zoom] [--json]
+  pilot2d asset normal-map --input <sprite.png|dir> --out <out.png|dir>
+          [--volume <0.65>] [--detail <0.35>] [--strength <2.2>] [--bevel-px <24>]
+          [--invert-y] [--report <file>] [--json]
   pilot2d asset atlas <dir> --out <dir> [--extrude 2] [--format godot|generic] [--json]
   pilot2d comfy <status|up|down> --host <host> [--comfy-dir <winPath>]
           [--port 8188] [--busy-procs <csv>] [--dry-run] [--json]
@@ -279,6 +284,7 @@ function parseArgs(argv) {
           key === 'no-verify' ||
           key === 'loop-check' ||
           key === 'strict-joints' ||
+          key === 'invert-y' ||
           key === 'help' ||
           next === undefined ||
           next.startsWith('--')
@@ -492,7 +498,7 @@ export async function runCli(argv) {
           );
         }
       }
-      const data = readJsonFileSafe(arg3);
+      const data = sub === 'normal-map-report' ? readJsonNoSymlinkSafe(arg3) : readJsonFileSafe(arg3);
       const validators = {
         'art-bible': validateArtBible,
         replay: validateReplay,
@@ -521,6 +527,7 @@ export async function runCli(argv) {
         'sim-fuzz-report': validateSimFuzzReport,
         'portrait-lock-report': validatePortraitLockReport,
         'aesthetic-audit-report': validateAestheticAuditReport,
+        'normal-map-report': validateNormalMapReport,
       };
       const fn = validators[sub];
       if (!fn) {
@@ -1042,6 +1049,33 @@ export async function runCli(argv) {
         if (r.ok) return base;
         return `${base}\n` + r.findings.map((f) => `  - [${f.code}] ${f.file}: ${f.message}`).join('\n');
       });
+      return res.exitCode;
+    }
+
+    if (cmd === 'asset' && sub === 'normal-map') {
+      const inputPath = requireFlag(flags, 'input');
+      const outPath = requireFlag(flags, 'out');
+      const volume = parseFloatFlag(flags, 'volume', 0, 2) ?? 0.65;
+      const detail = parseFloatFlag(flags, 'detail', 0, 2) ?? 0.35;
+      const strength = parseFloatFlag(flags, 'strength', 0.1, 8.0) ?? 2.2;
+      const bevelPx = parseIntFlag(flags, 'bevel-px', 2, 128) ?? 24;
+      const invertY = Boolean(flags.get('invert-y'));
+      const reportPath = flags.has('report') ? requireFlag(flags, 'report') : null;
+
+      const res = runAssetNormalMap({
+        inputPath,
+        outPath,
+        volume,
+        detail,
+        strength,
+        bevelPx,
+        invertY,
+        preserveAlpha: true,
+        reportPath,
+      });
+      emit(res.report, asJson, (r) =>
+        `${r.ok ? 'PASS' : 'FAIL'} asset normal-map (${r.mode}): ${r.totalFiles} file(s), minZ=${r.minZ}, unitNormal=${r.unitNormalPct}%, transparentNeutral=${r.transparentNeutralPct}%, convention=${r.params.convention}`,
+      );
       return res.exitCode;
     }
 

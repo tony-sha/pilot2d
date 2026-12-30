@@ -76,6 +76,12 @@ AI 重绘表情时常出现 2–5 px 头部漂移或衣物篡改，而全局色�
 - **Godot 4 活体表演手感库**：`locomotion_2d.gd`、`secondary_motion_2d.gd` 与 `quadruped_rig_2d.gd`（新增可选 `shoulder_max_offset_x` 肩关节水平偏移钳制，适配圆肩剪纸骨骼），由 `pilot2d init --template godot4-2d` 自动复制。
 - **确定性 `aesthetic audit` 分类优先级与 `pilot2d --version`**：严格按 `screenshots -> sprites -> props -> backgrounds` 去重归类，并动态输出版本号 `0.2.0`。
 
+## 电影级光影、打击感与美术 UI 表现层（P8）
+
+- **`pilot2d asset normal-map`**：零依赖球面穹顶欧氏距离场（EDT）+ 内部钳制 3×3 Sobel 切线空间法线贴图生成器（`--volume`、`--detail`、`--strength`、`--bevel-px`、`--invert-y`），保留源图 Alpha 通道、透明区严格中性 `(128, 128, 255)`，输出可校验的 `normal-map-report.json`（`pilot2d validate normal-map-report <file>`）。
+- **WebGL2 Compatibility 安全着色器**：`pilot2d_cinema_grade.gdshader`（单次 `hint_screen_texture`，9 次采样）、`pilot2d_sprite_rim_light.gdshader`（严格受光侧定向轮廓光 + 原生 `void light()` `PointLight2D` 法线受光 + 双通道焦点高亮）与 `pilot2d_transition.gdshader`（`fade`、`iris`、`cinema_wipe`、`ink_dissolve`，0 次屏幕纹理采样）。
+- **`pilot2d_presentation/` GDScript 套件**（由 `pilot2d init --template godot4-2d` 自动安装）：`Pilot2DAtmosphere2D`（含 `darkroom_safelight` 在内 5 套氛围预设、柔焦环境粒子与 `attach_lit_sprite`）、`Pilot2DCameraRig2D`、`Pilot2DJuiceDirector2D`（保证退树恢复的真实时间顿帧、护眼 `flash_exposure`、NaN/尖峰安全的 `AnalyticalSpring`）、`Pilot2DVfx2D`（冲击环、火花、尘土与渐细刀光丝带）、`Pilot2DTransitionLayer`、`Pilot2DUIPolish`（`FOCUS_NONE` 防误触、高对比度四态编辑主题、无缺字矢量三角光标的 `TypewriterBox`）、`Pilot2DPortraitStage2D` 与 `Pilot2DFoleyPlayer2D`。
+
 ---
 
 ## 60 秒快速上手（100% 原创 MIT 资产）

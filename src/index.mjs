@@ -523,3 +523,28 @@ export {
   MOTION_REPORT_FILE,
   runMotionAudit,
 } from './lint/motion-audit.mjs';
+
+export {
+  NORMAL_MAP_MIN_Z,
+  DEFAULT_NORMAL_VOLUME,
+  DEFAULT_NORMAL_DETAIL,
+  DEFAULT_NORMAL_STRENGTH,
+  DEFAULT_NORMAL_BEVEL_PX,
+  euclideanDistanceInside,
+  analyzeNormalMap,
+  generateVolumeNormalMap,
+  generateNormalMap,
+} from './imaging/normal-map.mjs';
+
+export {
+  NORMAL_MAP_REPORT_SCHEMA_URI,
+  validateNormalMapReport,
+} from './schema/normal-map.mjs';
+
+export {
+  NORMAL_MAP_REPORT_FILE,
+  NORMAL_MAP_MAX_BATCH_FILES,
+  assertNoSymlinkPathChain,
+  readJsonNoSymlinkSafe,
+  runAssetNormalMap,
+} from './asset/normal-map.mjs';

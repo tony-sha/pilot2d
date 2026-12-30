@@ -1,0 +1,431 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import {
+  analyzeNormalMap,
+  generateNormalMap,
+  generateVolumeNormalMap,
+  NORMAL_MAP_REPORT_SCHEMA_URI,
+  runAssetNormalMap,
+  runShaderAudit,
+  validateNormalMapReport,
+} from '../src/index.mjs';
+import { scaffoldProject } from '../src/init/scaffold.mjs';
+import { createImage, encodePng, fillRect } from '../src/imaging/png.mjs';
+
+const CLI = path.resolve('bin/pilot2d.mjs');
+const REPO_ROOT = path.resolve('.');
+
+function makeTempDir(prefix = 'pilot2d-p8-') {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function runCliProc(args, env = process.env) {
+  return spawnSync(process.execPath, [CLI, ...args], {
+    shell: false,
+    encoding: 'utf8',
+    env,
+    timeout: 120_000,
+  });
+}
+
+function makeOpaqueRgbPng(width = 16, height = 16) {
+  // Minimal PNG colorType=2 (RGB, no alpha, no tRNS) using Node zlib
+  const zlib = fs.readFileSync ? null : null; // placeholder to avoid top-level import
+  void zlib;
+  // Build RGBA image then strip alpha manually via raw chunk rewrite? Better: import zlib via createRequire or ES import below.
+  const img = createImage(width, height, [180, 120, 80, 255]);
+  return img;
+}
+
+import zlib from 'node:zlib';
+
+function crc32Buf(buf) {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    crc ^= buf[i];
+    for (let k = 0; k < 8; k += 1) {
+      crc = (crc & 1) !== 0 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1;
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const typeBuf = Buffer.from(type, 'ascii');
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32BE(data.length, 0);
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32Buf(Buffer.concat([typeBuf, data])), 0);
+  return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+}
+
+function encodeRgbNoAlphaPng(width = 16, height = 16) {
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // RGB without alpha
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+  const raw = Buffer.alloc(height * (1 + width * 3));
+  for (let y = 0; y < height; y += 1) {
+    const rowStart = y * (1 + width * 3);
+    raw[rowStart] = 0;
+    for (let x = 0; x < width; x += 1) {
+      const pi = rowStart + 1 + x * 3;
+      raw[pi] = 200;
+      raw[pi + 1] = 140;
+      raw[pi + 2] = 90;
+    }
+  }
+  const idat = zlib.deflateSync(raw);
+  return Buffer.concat([sig, pngChunk('IHDR', ihdr), pngChunk('IDAT', idat), pngChunk('IEND', Buffer.alloc(0))]);
+}
+
+function makeTestSprite(w = 64, h = 64) {
+  const img = createImage(w, h, [0, 0, 0, 0]);
+  const cx = w / 2;
+  const cy = h / 2;
+  const r = 20;
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const d = Math.hypot(x - cx, y - cy);
+      if (d <= r) {
+        const i = (y * w + x) * 4;
+        // Subtle interior shading ripple for Sobel detail testing
+        const ridge = (x % 4 < 2) ? 20 : -20;
+        img.data[i] = Math.max(0, Math.min(255, 180 + ridge));
+        img.data[i + 1] = Math.max(0, Math.min(255, 120 + ridge));
+        img.data[i + 2] = Math.max(0, Math.min(255, 95 + ridge));
+        img.data[i + 3] = 255;
+      }
+    }
+  }
+  return img;
+}
+
+function findGodotBinary() {
+  if (process.env.PILOT2D_GODOT_BIN) {
+    return fs.existsSync(process.env.PILOT2D_GODOT_BIN) ? process.env.PILOT2D_GODOT_BIN : null;
+  }
+  const candidates = [
+    '/Applications/Godot.app/Contents/MacOS/Godot',
+    '/usr/local/bin/godot',
+    '/usr/bin/godot',
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return null;
+}
+
+test('P8-A1: zero runtime/dev dependencies preserved in package.json', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  assert.deepEqual(pkg.dependencies, {});
+  assert.deepEqual(pkg.devDependencies, {});
+});
+
+test('P8-A1: generateVolumeNormalMap emits unit normals, minZ > 0.55, neutral exterior, and --invert-y flip', () => {
+  const sprite = makeTestSprite(64, 64);
+  const gl = generateVolumeNormalMap(sprite, {
+    volume: 0.65,
+    detail: 0.35,
+    strength: 2.2,
+    bevelPx: 16,
+    invertY: false,
+    preserveAlpha: true,
+  });
+  const dx = generateVolumeNormalMap(sprite, {
+    volume: 0.65,
+    detail: 0.35,
+    strength: 2.2,
+    bevelPx: 16,
+    invertY: true,
+    preserveAlpha: true,
+  });
+
+  assert.ok(gl.meta.minZ > 0.55, `Expected minZ > 0.55, got ${gl.meta.minZ}`);
+  assert.equal(gl.meta.unitNormalPct, 100);
+  assert.equal(gl.meta.transparentNeutralPct, 100);
+  assert.ok(gl.meta.nonFlatPct > 60, `Expected nonFlatPct > 60%, got ${gl.meta.nonFlatPct}`);
+
+  // Exact neutral exterior with preserved source alpha (0)
+  assert.deepEqual([gl.image.data[0], gl.image.data[1], gl.image.data[2], gl.image.data[3]], [128, 128, 255, 0]);
+
+  // Top edge inside circle: OpenGL G > 128, DirectX invert-y G < 128
+  const topIdx = (15 * 64 + 32) * 4;
+  assert.ok(gl.image.data[topIdx + 1] > 128, `Expected OpenGL top G > 128, got ${gl.image.data[topIdx + 1]}`);
+  assert.ok(dx.image.data[topIdx + 1] < 128, `Expected DirectX top G < 128, got ${dx.image.data[topIdx + 1]}`);
+
+  // Analyze independently
+  const recheck = analyzeNormalMap(gl.image, sprite);
+  assert.equal(recheck.unitNormalPct, 100);
+  assert.equal(recheck.transparentNeutralPct, 100);
+  assert.ok(recheck.minZ > 0.55);
+
+  // Legacy API remains backwards-compatible
+  const legacy = generateNormalMap(makeOpaqueRgbPng(16, 16), { convention: 'opengl', sdfBevelPx: 4 });
+  assert.equal(legacy.meta.convention, 'opengl');
+});
+
+test('P8-A1: CLI asset normal-map supports batch dir mode, validates report, and rejects host path leaks', () => {
+  const dir = makeTempDir('p8-norm-');
+  try {
+    const inDir = path.join(dir, 'in');
+    const outDir = path.join(dir, 'out');
+    fs.mkdirSync(inDir, { recursive: true });
+    fs.writeFileSync(path.join(inDir, 'hero.png'), encodePng(makeTestSprite(48, 48)));
+    const sq = createImage(48, 48, [0, 0, 0, 0]);
+    fillRect(sq, 10, 10, 28, 28, [190, 160, 130, 255]);
+    fs.writeFileSync(path.join(inDir, 'crate.png'), encodePng(sq));
+
+    const res = runCliProc([
+      'asset', 'normal-map',
+      '--input', inDir,
+      '--out', outDir,
+      '--volume', '0.7',
+      '--detail', '0.3',
+      '--strength', '2.0',
+      '--bevel-px', '14',
+      '--json',
+    ]);
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    const report = JSON.parse(res.stdout);
+    assert.equal(report.$schema, NORMAL_MAP_REPORT_SCHEMA_URI);
+    assert.equal(report.ok, true);
+    assert.equal(report.mode, 'batch');
+    assert.equal(report.totalFiles, 2);
+    assert.equal(report.unitNormalPct, 100);
+    assert.equal(report.transparentNeutralPct, 100);
+    assert.ok(report.minZ > 0.55);
+    assert.ok(fs.existsSync(path.join(outDir, 'hero_normal.png')));
+    assert.ok(fs.existsSync(path.join(outDir, 'crate_normal.png')));
+    assert.doesNotMatch(res.stdout, /\/Users\//);
+
+    // CLI validate normal-map-report
+    const reportPath = path.join(outDir, 'normal-map-report.json');
+    const valRes = runCliProc(['validate', 'normal-map-report', reportPath, '--json']);
+    assert.equal(valRes.status, 0, valRes.stderr || valRes.stdout);
+    const valJson = JSON.parse(valRes.stdout);
+    assert.equal(valJson.ok, true);
+
+    // Negative schema checks: host path leak & unknown key & prototype pollution
+    assert.equal(validateNormalMapReport({ ...report, extraKey: 1 }).ok, false);
+    const leaked = structuredClone(report);
+    leaked.outputs[0].sourceFile = '/Users/alice/secret.png';
+    assert.equal(validateNormalMapReport(leaked).ok, false);
+    const polluted = JSON.parse('{"__proto__":{"polluted":true}}');
+    assert.equal(validateNormalMapReport(polluted).ok, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('P8-A1: CLI asset normal-map & validate reject missing alpha, non-PNG, traversal, and symlinks with exit 2', () => {
+  const dir = makeTempDir('p8-norm-adv-');
+  try {
+    const validPng = path.join(dir, 'ok.png');
+    fs.writeFileSync(validPng, encodePng(makeTestSprite(32, 32)));
+
+    // Missing alpha PNG (RGB colorType 2)
+    const noAlpha = path.join(dir, 'rgb.png');
+    fs.writeFileSync(noAlpha, encodeRgbNoAlphaPng(16, 16));
+    const rNoAlpha = runCliProc(['asset', 'normal-map', '--input', noAlpha, '--out', path.join(dir, 'n1.png')]);
+    assert.equal(rNoAlpha.status, 2);
+
+    // Non-PNG file
+    const txt = path.join(dir, 'bad.txt');
+    fs.writeFileSync(txt, 'not a png');
+    const rTxt = runCliProc(['asset', 'normal-map', '--input', txt, '--out', path.join(dir, 'n2.png')]);
+    assert.equal(rTxt.status, 2);
+
+    // Path traversal (..)
+    const rTrav = runCliProc(['asset', 'normal-map', '--input', `${dir}/../ok.png`, '--out', path.join(dir, 'n3.png')]);
+    assert.equal(rTrav.status, 2);
+
+    // Symlink input
+    const symIn = path.join(dir, 'sym-in.png');
+    fs.symlinkSync(validPng, symIn);
+    const rSymIn = runCliProc(['asset', 'normal-map', '--input', symIn, '--out', path.join(dir, 'n4.png')]);
+    assert.equal(rSymIn.status, 2);
+
+    // Symlink ancestor directory
+    const realSub = path.join(dir, 'real-sub');
+    fs.mkdirSync(realSub);
+    fs.writeFileSync(path.join(realSub, 'ok.png'), encodePng(makeTestSprite(24, 24)));
+    const symDir = path.join(dir, 'sym-dir');
+    fs.symlinkSync(realSub, symDir);
+    const rSymAnc = runCliProc(['asset', 'normal-map', '--input', path.join(symDir, 'ok.png'), '--out', path.join(dir, 'n5.png')]);
+    assert.equal(rSymAnc.status, 2);
+
+    // Symlink JSON rejected by validate normal-map-report
+    const validOut = path.join(dir, 'valid-out');
+    runAssetNormalMap({ inputPath: validPng, outPath: validOut });
+    const symReport = path.join(dir, 'sym-report.json');
+    fs.symlinkSync(path.join(validOut, 'normal-map-report.json'), symReport);
+    const rSymVal = runCliProc(['validate', 'normal-map-report', symReport]);
+    assert.equal(rSymVal.status, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('P8-A2/A3/A4: pilot2d init installs all P8 shaders and presentation scripts adhering to consumer guardrails', () => {
+  const dir = makeTempDir('p8-init-');
+  try {
+    const out = scaffoldProject({ targetDir: dir, template: 'godot4-2d', resolution: '1280x720' });
+    assert.equal(out.ok, true);
+
+    const expectedShaders = [
+      'shaders/pilot2d_cinema_grade.gdshader',
+      'shaders/pilot2d_sprite_rim_light.gdshader',
+      'shaders/pilot2d_transition.gdshader',
+    ];
+    const expectedScripts = [
+      'scripts/pilot2d_presentation/atmosphere_2d.gd',
+      'scripts/pilot2d_presentation/camera_rig_2d.gd',
+      'scripts/pilot2d_presentation/juice_director_2d.gd',
+      'scripts/pilot2d_presentation/vfx_burst_2d.gd',
+      'scripts/pilot2d_presentation/transition_layer.gd',
+      'scripts/pilot2d_presentation/ui_polish.gd',
+      'scripts/pilot2d_presentation/portrait_stage_2d.gd',
+      'scripts/pilot2d_presentation/foley_player_2d.gd',
+    ];
+
+    for (const rel of [...expectedShaders, ...expectedScripts]) {
+      assert.ok(fs.existsSync(path.join(dir, rel)), `Missing scaffolded file: ${rel}`);
+    }
+
+    // Consumer Amendment #1: directional rim only + real void light()
+    const rimSrc = fs.readFileSync(path.join(dir, 'shaders/pilot2d_sprite_rim_light.gdshader'), 'utf8');
+    assert.match(rimSrc, /void\s+light\s*\(\)/);
+    assert.doesNotMatch(rimSrc, /omni_edge/);
+    assert.doesNotMatch(rimSrc, /pow\s*\(\s*edge\s*,\s*0\.5\s*\)/);
+
+    // Consumer Amendment #4: 5th mood darkroom_safelight + flash_exposure()
+    const atmoSrc = fs.readFileSync(path.join(dir, 'scripts/pilot2d_presentation/atmosphere_2d.gd'), 'utf8');
+    assert.match(atmoSrc, /darkroom_safelight/);
+    const juiceSrc = fs.readFileSync(path.join(dir, 'scripts/pilot2d_presentation/juice_director_2d.gd'), 'utf8');
+    assert.match(juiceSrc, /func\s+flash_exposure\s*\(/);
+
+    // Consumer Amendment #5: FOCUS_NONE, MOUSE_FILTER_IGNORE, zero missing-glyph triangle char
+    const uiSrc = fs.readFileSync(path.join(dir, 'scripts/pilot2d_presentation/ui_polish.gd'), 'utf8');
+    assert.match(uiSrc, /Control\.FOCUS_NONE/);
+    assert.match(uiSrc, /Control\.MOUSE_FILTER_IGNORE/);
+    assert.doesNotMatch(uiSrc, /▾/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('P8-A2: pilot2d shader audit passes with 0 errors and 0 warnings on every P8 shader', () => {
+  const cases = [
+    { file: 'templates/godot4-2d/shaders/pilot2d_cinema_grade.gdshader', expectScreen: 1, maxTaps: 16 },
+    { file: 'templates/godot4-2d/shaders/pilot2d_sprite_rim_light.gdshader', expectScreen: 0, maxTaps: 16 },
+    { file: 'templates/godot4-2d/shaders/pilot2d_transition.gdshader', expectScreen: 0, maxTaps: 0 },
+  ];
+  for (const c of cases) {
+    const res = runShaderAudit({ inputPath: path.join(REPO_ROOT, c.file) });
+    assert.equal(res.report.ok, true, `Shader audit failed for ${c.file}: ${JSON.stringify(res.report.findings)}`);
+    assert.equal(res.report.summary.errorCount, 0);
+    assert.equal(res.report.summary.warningCount, 0);
+    assert.equal(res.report.summary.screenTexturePasses, c.expectScreen);
+    assert.ok(res.report.summary.maxShaderTextureTaps <= c.maxTaps);
+  }
+});
+
+test('P8-A2/A3/A4: headless Godot 4.8 preflight and P8 runtime script suite pass (skips cleanly without Godot)', (t) => {
+  const godotBin = findGodotBinary();
+  if (!godotBin) {
+    t.skip('Godot binary unavailable in this environment');
+    return;
+  }
+  const dir = makeTempDir('p8-godot-rt-');
+  try {
+    scaffoldProject({ targetDir: dir, template: 'godot4-2d', resolution: '1280x720' });
+    const preflight = runCliProc([
+      'verify',
+      '--project', dir,
+      '--script', path.join(dir, 'pilot2d/demo-replay.json'),
+      '--gate', path.join(dir, 'pilot2d/demo-gate.json'),
+      '--preflight-only',
+      '--godot-bin', godotBin,
+      '--json',
+    ]);
+    assert.equal(preflight.status, 0, preflight.stderr || preflight.stdout);
+
+    const imp = spawnSync(godotBin, ['--headless', '--path', dir, '--import', '--quit'], {
+      shell: false,
+      encoding: 'utf8',
+      timeout: 60_000,
+    });
+    assert.equal(imp.status, 0, imp.stderr || imp.stdout);
+
+    const probePath = path.join(dir, 'p8_rt_probe.gd');
+    fs.writeFileSync(
+      probePath,
+      `extends SceneTree
+func _init() -> void:
+\tcall_deferred("_run")
+func _check(ok: bool, msg: String) -> void:
+\tif not ok:
+\t\tpush_error(msg)
+\t\tquit(1)
+func _run() -> void:
+\tvar r := Node2D.new()
+\troot.add_child(r)
+\tvar atmo := Pilot2DAtmosphere2D.new()
+\tr.add_child(atmo)
+\t_check(Pilot2DAtmosphere2D.get_available_moods().size() == 5, "moods != 5")
+\t_check(atmo.apply_mood(&"darkroom_safelight", 0.0), "darkroom_safelight failed")
+\tvar j := Pilot2DJuiceDirector2D.new()
+\tr.add_child(j)
+\tj.trigger_hitstop(0.2, 0.05)
+\t_check(Engine.time_scale < 0.2, "hitstop failed")
+\tj.free()
+\t_check(absf(Engine.time_scale - 1.0) < 0.001, "hitstop restore failed")
+\tvar sp := Pilot2DJuiceDirector2D.create_spring(Vector2.ZERO, 3.2, 0.72, 0.25)
+\tsp.target = Vector2(50.0, 25.0)
+\t_check(is_finite(sp.step(NAN).x) and is_finite(sp.step(10.0).x), "spring NaN/spike failed")
+\tfor _i in range(180): sp.step(0.016)
+\t_check(sp.position.distance_to(Vector2(50.0, 25.0)) < 2.0, "spring did not converge")
+\tvar btn := Button.new()
+\tPilot2DUIPolish.attach_spring_button(btn)
+\t_check(btn.focus_mode == Control.FOCUS_NONE, "FOCUS_NONE missing")
+\tvar tw := Pilot2DUIPolish.create_typewriter_box(&"ink_slate")
+\tr.add_child(tw)
+\ttw.set_dialogue("NPC", "Hello, world.", 60.0)
+\ttw.skip_to_end()
+\t_check(tw.is_finished(), "typewriter skip failed")
+\tvar stage := Pilot2DPortraitStage2D.new()
+\tr.add_child(stage)
+\t_check(stage.mouse_filter == Control.MOUSE_FILTER_IGNORE, "portrait mouse filter")
+\tvar foley := Pilot2DFoleyPlayer2D.new()
+\tr.add_child(foley)
+\tvar tr := Pilot2DTransitionLayer.new()
+\tr.add_child(tr)
+\ttr.set_letterbox(true, 0.0, 48.0)
+\t_check(tr.is_letterbox_active(), "letterbox failed")
+\tprint("P8_UNIT_GODOT_OK")
+\tquit(0)
+`,
+      'utf8',
+    );
+    const rt = spawnSync(godotBin, ['--headless', '--path', dir, '--script', 'res://p8_rt_probe.gd'], {
+      shell: false,
+      encoding: 'utf8',
+      timeout: 60_000,
+    });
+    assert.equal(rt.status, 0, rt.stderr || rt.stdout);
+    assert.match(rt.stdout, /P8_UNIT_GODOT_OK/);
+    assert.doesNotMatch(rt.stderr, /SCRIPT ERROR/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
