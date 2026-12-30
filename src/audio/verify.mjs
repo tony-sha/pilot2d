@@ -88,6 +88,7 @@ export function decodeWavBuffer(buf) {
   let audioFormat = 0;
   let channels = 0;
   let sampleRate = 0;
+  let blockAlign = 0;
   let bitsPerSample = 0;
   let dataStart = -1;
   let dataSize = 0;
@@ -109,6 +110,7 @@ export function decodeWavBuffer(buf) {
       audioFormat = buf.readUInt16LE(payloadOffset);
       channels = buf.readUInt16LE(payloadOffset + 2);
       sampleRate = buf.readUInt32LE(payloadOffset + 4);
+      blockAlign = buf.readUInt16LE(payloadOffset + 12);
       bitsPerSample = buf.readUInt16LE(payloadOffset + 14);
       if (audioFormat === 0xfffe) {
         if (chunkSize < 40) {
@@ -131,6 +133,13 @@ export function decodeWavBuffer(buf) {
   if (channels < 1 || channels > 32 || sampleRate < 1 || sampleRate > 384000) {
     throw new Pilot2DError('Malformed WAV fmt parameters (channels/sampleRate out of range)', 2, 'INVALID_WAV');
   }
+  if (bitsPerSample === 0 || bitsPerSample % 8 !== 0) {
+    throw new Pilot2DError(
+      `Malformed WAV fmt chunk: bitsPerSample (${bitsPerSample}) must be a positive multiple of 8`,
+      2,
+      'INVALID_WAV',
+    );
+  }
 
   const isPcm = audioFormat === 1 && (bitsPerSample === 16 || bitsPerSample === 24 || bitsPerSample === 32);
   const isFloat32 = audioFormat === 3 && bitsPerSample === 32;
@@ -143,7 +152,19 @@ export function decodeWavBuffer(buf) {
   }
 
   const bytesPerSample = bitsPerSample / 8;
-  const frameBytes = bytesPerSample * channels;
+  const minFrameBytes = bytesPerSample * channels;
+  if (blockAlign < minFrameBytes) {
+    throw new Pilot2DError(
+      `Malformed WAV fmt chunk: blockAlign (${blockAlign}) < channels * bytesPerSample (${minFrameBytes})`,
+      2,
+      'INVALID_WAV',
+    );
+  }
+  const frameBytes = blockAlign;
+  const dataEnd = dataStart + dataSize;
+  if (dataEnd > buf.length) {
+    throw new Pilot2DError('Malformed WAV data chunk: exceeds buffer length', 2, 'INVALID_WAV');
+  }
   const frameCount = Math.floor(dataSize / frameBytes);
   const mono = new Float64Array(frameCount);
   const channelData = Array.from({ length: channels }, () => new Float64Array(frameCount));
@@ -153,15 +174,32 @@ export function decodeWavBuffer(buf) {
   let peakAbs = 0;
   let totalChannelSamples = 0;
   let clippedSamples = 0;
+  let nonFiniteSamples = 0;
+  const curConsecutiveClipped = new Int32Array(channels);
+  let maxConsecutiveClipped = 0;
 
-  let readPos = dataStart;
   for (let f = 0; f < frameCount; f += 1) {
+    const framePos = dataStart + f * frameBytes;
+    if (framePos + minFrameBytes > dataEnd || framePos + minFrameBytes > buf.length) {
+      throw new Pilot2DError('Malformed WAV data chunk: sample frame exceeds buffer bounds', 2, 'INVALID_WAV');
+    }
     let chSum = 0;
+    let frameHasNonFinite = false;
     for (let ch = 0; ch < channels; ch += 1) {
+      const readPos = framePos + ch * bytesPerSample;
+      if (readPos + bytesPerSample > dataEnd || readPos + bytesPerSample > buf.length) {
+        throw new Pilot2DError('Malformed WAV data chunk: sample exceeds buffer bounds', 2, 'INVALID_WAV');
+      }
       let s;
+      let isFiniteSample = true;
       if (isFloat32) {
         s = buf.readFloatLE(readPos);
-        if (!Number.isFinite(s)) s = 0;
+        if (!Number.isFinite(s)) {
+          nonFiniteSamples += 1;
+          isFiniteSample = false;
+          frameHasNonFinite = true;
+          s = 0;
+        }
       } else if (bitsPerSample === 16) {
         s = buf.readInt16LE(readPos) / 32768;
       } else if (bitsPerSample === 24) {
@@ -174,16 +212,28 @@ export function decodeWavBuffer(buf) {
       } else {
         s = buf.readInt32LE(readPos) / 2147483648;
       }
-      readPos += bytesPerSample;
 
-      const absS = Math.abs(s);
-      if (absS > peakAbs) peakAbs = absS;
-      if (absS >= 0.999) clippedSamples += 1;
+      if (isFiniteSample) {
+        const absS = Math.abs(s);
+        if (absS > peakAbs) peakAbs = absS;
+        if (absS >= 0.999) {
+          clippedSamples += 1;
+          curConsecutiveClipped[ch] += 1;
+          if (curConsecutiveClipped[ch] > maxConsecutiveClipped) {
+            maxConsecutiveClipped = curConsecutiveClipped[ch];
+          }
+        } else {
+          curConsecutiveClipped[ch] = 0;
+        }
+        channelData[ch][f] = s;
+        chSum += s;
+      } else {
+        curConsecutiveClipped[ch] = 0;
+        channelData[ch][f] = Number.NaN;
+      }
       totalChannelSamples += 1;
-      channelData[ch][f] = s;
-      chSum += s;
     }
-    const m = chSum / channels;
+    const m = frameHasNonFinite ? 0 : chSum / channels;
     mono[f] = m;
     sumDc += m;
     sumSq += m * m;
@@ -208,6 +258,9 @@ export function decodeWavBuffer(buf) {
     rmsDb,
     peakDbfs,
     clippedSampleRatio,
+    clippedSamples,
+    maxConsecutiveClipped,
+    nonFiniteSampleCount: nonFiniteSamples,
   };
 }
 
@@ -672,6 +725,12 @@ export function runAudioVerify({
     };
 
     const isSilent = decoded.frameCount === 0 || decoded.rmsDb < -70;
+    if ((decoded.nonFiniteSampleCount ?? 0) > 0) {
+      addErr(
+        'AUDIO_NON_FINITE_SAMPLES',
+        `Detected ${decoded.nonFiniteSampleCount} non-finite (NaN/Infinity) float32 sample(s)`,
+      );
+    }
     if (isSilent) {
       addErr(
         'AUDIO_SILENT',

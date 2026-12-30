@@ -75,7 +75,7 @@ import {
   remoteComfyDown,
 } from './asset/comfyui-remote.mjs';
 import { prepAudioAsset } from './audio/prep.mjs';
-import { runAudioSfx } from './asset/audio-sfx.mjs';
+import { assertNoSymlinkAncestors, runAudioSfx } from './asset/audio-sfx.mjs';
 import { evaluateRun } from './gate/evaluate.mjs';
 import { composeReport } from './visual/contact-sheet.mjs';
 import { runDoctor, runSetup } from './env/doctor.mjs';
@@ -467,13 +467,13 @@ export async function runCli(argv) {
     if (cmd === 'validate') {
       if (!sub || !arg3) {
         throw new Pilot2DError(
-          'Usage: pilot2d validate <art-bible|replay|gate|telemetry|art-gen-spec|art-gen-report|export-report|web-smoke-report|web-smoke-actions|web-perf-report|de-ai-rules|de-ai-report|font-subset-report|anim-report|level-collision|level-lint-report|shader-audit-report|audio-verify-report|sim-fuzz-report> <file> [--json]',
+          'Usage: pilot2d validate <art-bible|replay|gate|telemetry|art-gen-spec|art-gen-report|export-report|web-smoke-report|web-smoke-actions|web-perf-report|de-ai-rules|de-ai-report|font-subset-report|anim-report|level-collision|level-lint-report|shader-audit-report|audio-verify-report|audio-sfx-report|sim-fuzz-report> <file> [--json]',
           2,
           'USAGE_ERROR',
         );
       }
-      if (sub === 'web-smoke-actions') {
-        const resolved = path.resolve(arg3);
+      if (sub === 'web-smoke-actions' || sub === 'audio-sfx-report') {
+        const resolved = assertNoSymlinkAncestors(arg3, sub);
         let stat;
         try {
           stat = fs.lstatSync(resolved);
@@ -482,7 +482,7 @@ export async function runCli(argv) {
         }
         if (stat.isSymbolicLink()) {
           throw new Pilot2DError(
-            'Path containment violation: refusing symlink for web-smoke-actions',
+            `Path containment violation: refusing symlink for ${sub}`,
             2,
             'SYMLINK_ESCAPE',
           );

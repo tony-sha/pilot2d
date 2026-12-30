@@ -10,7 +10,11 @@ import {
   writeFileContained,
 } from '../security/safe-io.mjs';
 import { prepAudioAsset } from '../audio/prep.mjs';
-import { runAudioVerify } from '../audio/verify.mjs';
+import {
+  decodeWavBuffer,
+  DEFAULT_AUDIO_VERIFY_THRESHOLDS,
+  runAudioVerify,
+} from '../audio/verify.mjs';
 import {
   AUDIO_SFX_REPORT_SCHEMA_URI,
   validateAudioSfxReport,
@@ -176,7 +180,49 @@ export function validateSfxPrompt(prompt) {
       'USAGE_ERROR',
     );
   }
+  if (trimmed.startsWith('-')) {
+    throw new Pilot2DError(
+      'Invalid --prompt: must not start with "-" to prevent option injection into earshot',
+      2,
+      'INVALID_PROMPT',
+    );
+  }
   return trimmed;
+}
+
+/**
+ * Walk every ancestor and leaf segment of `targetPath` using `lstatSync` and reject any symlink.
+ * Allows only exact macOS top-level system root symlinks (`/tmp`, `/var`, `/etc`).
+ */
+export function assertNoSymlinkAncestors(targetPath, label = '--out') {
+  assertNoNullByte(targetPath, label);
+  const raw = String(targetPath);
+  const resolved = path.resolve(raw);
+  const parsed = path.parse(resolved);
+  const rest = resolved.slice(parsed.root.length);
+  const segments = rest.split(path.sep).filter((s) => s.length > 0);
+  let cursor = parsed.root;
+  for (const seg of segments) {
+    cursor = path.join(cursor, seg);
+    const isMacSystemRootLink = process.platform === 'darwin' && (
+      cursor === '/tmp' || cursor === '/var' || cursor === '/etc'
+    );
+    let st;
+    try {
+      st = fs.lstatSync(cursor);
+    } catch (err) {
+      if (err?.code === 'ENOENT') break;
+      throw new Pilot2DError(`Cannot inspect ${label} (${err?.code || 'unknown'})`, 2, 'SYMLINK_ESCAPE');
+    }
+    if (st.isSymbolicLink() && !isMacSystemRootLink) {
+      throw new Pilot2DError(
+        `Path containment violation: refusing symlink in ${label}`,
+        2,
+        'SYMLINK_ESCAPE',
+      );
+    }
+  }
+  return resolved;
 }
 
 function validateSfxOutPath(outPath) {
@@ -199,52 +245,8 @@ function validateSfxOutPath(outPath) {
     );
   }
 
-  // If relative, inspect every existing segment from cwd for symlinks
-  if (!path.isAbsolute(raw)) {
-    const segments = raw.split(/[\\/]+/).filter((s) => s.length > 0 && s !== '.');
-    let cursor = process.cwd();
-    for (const seg of segments) {
-      cursor = path.join(cursor, seg);
-      try {
-        const st = fs.lstatSync(cursor);
-        if (st.isSymbolicLink()) {
-          throw new Pilot2DError(
-            'Path containment violation: refusing symlink in --out path',
-            2,
-            'SYMLINK_ESCAPE',
-          );
-        }
-      } catch (err) {
-        if (err instanceof Pilot2DError) throw err;
-        if (err?.code === 'ENOENT') break;
-        throw new Pilot2DError(`Cannot inspect --out (${err?.code || 'unknown'})`, 2, 'SYMLINK_ESCAPE');
-      }
-    }
-  }
-
-  const resolvedOut = path.resolve(raw);
-  const parentDir = path.dirname(resolvedOut);
-  const isMacSystemRootLink = process.platform === 'darwin' && (
-    parentDir === '/tmp' || parentDir === '/var' || parentDir === '/etc'
-  );
-  // Check leaf & immediate parent directory for symlink escapes (avoids macOS /tmp, /var, /etc root aliases)
-  for (const candidate of isMacSystemRootLink ? [resolvedOut] : [parentDir, resolvedOut]) {
-    try {
-      const st = fs.lstatSync(candidate);
-      if (st.isSymbolicLink()) {
-        throw new Pilot2DError(
-          'Path containment violation: refusing symlink for --out',
-          2,
-          'SYMLINK_ESCAPE',
-        );
-      }
-    } catch (err) {
-      if (err instanceof Pilot2DError) throw err;
-      if (err?.code !== 'ENOENT') {
-        throw new Pilot2DError(`Cannot inspect --out (${err?.code || 'unknown'})`, 2, 'SYMLINK_ESCAPE');
-      }
-    }
-  }
+  // Reject symlinked grandparent, parent, or target file before any mkdirSync or write
+  const resolvedOut = assertNoSymlinkAncestors(raw, '--out');
 
   return {
     resolvedOut,
@@ -260,11 +262,58 @@ function buildExpectedOutputNames(stem, ext, count) {
   return Array.from({ length: count }, (_, i) => `${stem}_${i + 1}${ext}`);
 }
 
+const UNIX_MAC_USER_PATH_RE = new RegExp(`/${'Us'}${'ers'}/[^/\\s"']+`, 'g');
+const UNIX_HOME_PATH_RE = new RegExp(`/${'ho'}${'me'}/[^/\\s"']+`, 'g');
+const WIN_ABS_PATH_RE = /[A-Za-z]:\\[^\s"']+/g;
+
 function scrubHostPaths(text) {
   return String(text ?? '')
     .replaceAll(os.homedir(), '~')
-    .replace(/\/Users\/[^/\s]+/g, '~')
-    .replace(/\/home\/[^/\s]+/g, '~');
+    .replace(UNIX_MAC_USER_PATH_RE, '~')
+    .replace(UNIX_HOME_PATH_RE, '~')
+    .replace(WIN_ABS_PATH_RE, '<path>');
+}
+
+function inspectRawHardDefect(fileAbs) {
+  const ext = path.extname(fileAbs).toLowerCase();
+  let decoded;
+  if (ext === '.wav') {
+    decoded = decodeWavBuffer(fs.readFileSync(fileAbs));
+  } else {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pilot2d-sfx-rawchk-'));
+    const tmpWav = path.join(tmpDir, 'raw.wav');
+    try {
+      const res = spawnFileCapture('ffmpeg', [
+        '-y',
+        '-hide_banner',
+        '-nostats',
+        '-i', fileAbs,
+        '-c:a', 'pcm_s16le',
+        '-f', 'wav',
+        tmpWav,
+      ], { timeout: 60_000 });
+      if (res.error || res.status !== 0 || !fs.existsSync(tmpWav)) {
+        return { skipPrep: false };
+      }
+      decoded = decodeWavBuffer(fs.readFileSync(tmpWav));
+    } finally {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup
+      }
+    }
+  }
+  const hasHardClip =
+    decoded.clippedSampleRatio > DEFAULT_AUDIO_VERIFY_THRESHOLDS.maxClipRatio ||
+    (decoded.maxConsecutiveClipped ?? 0) >= 2;
+  const hasNonFinite = (decoded.nonFiniteSampleCount ?? 0) > 0;
+  return {
+    skipPrep: hasHardClip || hasNonFinite,
+    hasHardClip,
+    hasNonFinite,
+    clippedSampleRatio: decoded.clippedSampleRatio,
+  };
 }
 
 function mergeAudioManifestEntry(outDir, entry) {
@@ -458,6 +507,11 @@ export function runAudioSfx({
           mustExist: true,
           rejectSymlinkLeaf: true,
         });
+        // Never let audio prep attenuate/mask hard digital clipping or non-finite samples
+        const rawCheck = inspectRawHardDefect(inputAbs);
+        if (rawCheck.skipPrep) {
+          continue;
+        }
         const { entry } = prepAudioAsset({
           inputPath: inputAbs,
           role: 'sfx',

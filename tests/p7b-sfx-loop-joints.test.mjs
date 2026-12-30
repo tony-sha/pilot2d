@@ -296,6 +296,180 @@ test('Q1c: mock PILOT2D_EARSHOT_BIN chains audio prep + verify (PASS) and clippe
     assert.equal(clipReport.ok, false);
     assert.ok(clipReport.findings.some((f) => f.code === 'AUDIO_CLIPPING' || f.code === 'AUDIO_TRUE_PEAK_EXCEEDED'));
     assert.equal(validateAudioSfxReport(clipReport).ok, true);
+
+    // P1-1: Clipped WAV with DEFAULT --prep ON must NOT be masked by audio prep
+    const clipPrepOut = path.join(tmp, 'clip-prep-out', 'boom_raw.wav');
+    const clipPrepRes = runCli([
+      'audio', 'sfx',
+      '--prompt', 'distorted raw boom',
+      '--out', clipPrepOut,
+      '--json',
+    ], { PILOT2D_EARSHOT_BIN: clipMock });
+    assert.equal(clipPrepRes.status, 1, clipPrepRes.stdout + clipPrepRes.stderr);
+    const clipPrepReport = JSON.parse(clipPrepRes.stdout);
+    assert.equal(clipPrepReport.ok, false);
+    assert.equal(clipPrepReport.prepEnabled, true);
+    assert.deepEqual(clipPrepReport.preparedFiles, []);
+    assert.ok(clipPrepReport.findings.some((f) => f.code === 'AUDIO_CLIPPING'));
+    assert.equal(validateAudioSfxReport(clipPrepReport).ok, true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('P1-2/P1-3/P1-4/P2-3: option-injection, grandparent symlink, validate symlink, and stderr scrubbing', () => {
+  const tmp = makeTempDir('pilot2d-p7b-rw1-');
+  try {
+    // P1-2: leading-dash prompts rejected as INVALID_PROMPT
+    for (const badPrompt of ['--help', '-o /tmp/evil', '   --version']) {
+      const dashRes = runCli([
+        'audio', 'sfx',
+        `--prompt=${badPrompt}`,
+        '--out', path.join(tmp, 'dash.wav'),
+        '--dry-run',
+        '--json',
+      ]);
+      assert.equal(dashRes.status, 2, `expected exit 2 for prompt ${badPrompt}`);
+      assert.equal(JSON.parse(dashRes.stdout || dashRes.stderr).error.code, 'INVALID_PROMPT');
+    }
+
+    // P1-3: grandparent symlink directory rejected BEFORE mkdirSync/write
+    const realRoot = path.join(tmp, 'real-root');
+    fs.mkdirSync(realRoot);
+    const symGrand = path.join(tmp, 'sym-grand');
+    fs.symlinkSync(realRoot, symGrand);
+    const deepOut = path.join(symGrand, 'nested', 'sub', 'out.wav');
+    const grandRes = runCli([
+      'audio', 'sfx',
+      '--prompt', 'bell chime',
+      '--out', deepOut,
+      '--json',
+    ], { PILOT2D_EARSHOT_BIN: writeMockEarshot(tmp, { clipped: false }) });
+    assert.equal(grandRes.status, 2, grandRes.stdout + grandRes.stderr);
+    assert.equal(JSON.parse(grandRes.stdout || grandRes.stderr).error.code, 'SYMLINK_ESCAPE');
+    assert.equal(fs.existsSync(path.join(realRoot, 'nested')), false, 'must not create dirs through symlink');
+
+    // P1-4: validate audio-sfx-report rejects symlink leaf and symlink ancestor
+    const reportObj = {
+      $schema: 'pilot2d://schemas/audio-sfx-report/v1',
+      schemaVersion: 1,
+      createdAt: '2026-12-30T00:00:00.000Z',
+      ok: true,
+      dryRun: true,
+      prompt: 'bell',
+      count: 1,
+      earshot: { installed: false, binary: null, source: 'none', location: EARSHOT_VENV_DISPLAY_LOCATION },
+      earshotArgs: ['make', 'bell', '-o', 'bell.wav'],
+      prepEnabled: true,
+      verifyEnabled: true,
+      outputFiles: ['bell.wav'],
+      preparedFiles: [],
+      verifiedFiles: [],
+      findings: [],
+      summary: { generatedCount: 0, preparedCount: 0, verifiedPassed: 0, verifiedFailed: 0, errorCount: 0 },
+      reportFile: AUDIO_SFX_REPORT_FILE,
+    };
+    const realReport = path.join(realRoot, AUDIO_SFX_REPORT_FILE);
+    fs.writeFileSync(realReport, JSON.stringify(reportObj, null, 2) + '\n', 'utf8');
+    const symReport = path.join(tmp, 'sym-report.json');
+    fs.symlinkSync(realReport, symReport);
+    const valSymLeaf = runCli(['validate', 'audio-sfx-report', symReport, '--json']);
+    assert.equal(valSymLeaf.status, 2, valSymLeaf.stdout + valSymLeaf.stderr);
+    assert.equal(JSON.parse(valSymLeaf.stdout || valSymLeaf.stderr).error.code, 'SYMLINK_ESCAPE');
+
+    const valSymParent = runCli(['validate', 'audio-sfx-report', path.join(symGrand, AUDIO_SFX_REPORT_FILE), '--json']);
+    assert.equal(valSymParent.status, 2, valSymParent.stdout + valSymParent.stderr);
+    assert.equal(JSON.parse(valSymParent.stdout || valSymParent.stderr).error.code, 'SYMLINK_ESCAPE');
+
+    // P2-3: validate usage text lists audio-sfx-report
+    const usageRes = runCli(['validate']);
+    assert.equal(usageRes.status, 2);
+    assert.match(usageRes.stdout + usageRes.stderr, /audio-sfx-report/);
+
+    // P2-3: earshot stderr host paths (macOS/Linux/Windows) scrubbed cleanly
+    const macLeak = `/${'Us'}${'ers'}/alice/secret/earshot.py`;
+    const linLeak = `/${'ho'}${'me'}/bob/models/sfx.bin`;
+    const winLeak = `C:\\${'Us'}${'ers'}\\alice\\earshot\\run.py`;
+    const errMock = path.join(tmp, 'err-earshot.mjs');
+    fs.writeFileSync(
+      errMock,
+      `#!/usr/bin/env node\nprocess.stderr.write(${JSON.stringify(`boom ${macLeak} ${linLeak} ${winLeak}\\n`)});\nprocess.exit(2);\n`,
+      { mode: 0o755 },
+    );
+    const errRes = runCli([
+      'audio', 'sfx',
+      '--prompt', 'thunder clap',
+      '--out', path.join(tmp, 'err-out', 'thunder.wav'),
+      '--json',
+    ], { PILOT2D_EARSHOT_BIN: errMock });
+    assert.equal(errRes.status, 2);
+    const errJson = JSON.parse(errRes.stdout || errRes.stderr);
+    assert.equal(errJson.error.code, 'EARSHOT_FAILED');
+    assert.ok(!errJson.error.message.includes(`/${'Us'}${'ers'}/`));
+    assert.ok(!errJson.error.message.includes(`/${'ho'}${'me'}/`));
+    assert.ok(!errJson.error.message.includes('C:\\'));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('P2-1/P2-2: malformed WAV blockAlign/bitsPerSample and float32 NaN/Infinity fail cleanly', { skip: !HAS_FFMPEG }, () => {
+  const tmp = makeTempDir('pilot2d-p7b-rw2-');
+  try {
+    // P2-1a: blockAlign < channels * bytesPerSample throws Pilot2DError INVALID_WAV (no RangeError)
+    const badAlign = encodePcm16Wav(new Float64Array(128), 48000, 2);
+    badAlign.writeUInt16LE(2, 32); // stereo PCM16 needs >= 4
+    assert.throws(
+      () => decodeWavBuffer(badAlign),
+      (err) => err && err.code === 'INVALID_WAV' && err.exitCode === 2,
+    );
+    const badAlignPath = path.join(tmp, 'bad_align.wav');
+    fs.writeFileSync(badAlignPath, badAlign);
+    const badAlignRes = runCli(['audio', 'verify', '--input', badAlignPath, '--json']);
+    assert.equal(badAlignRes.status, 2);
+    assert.equal(JSON.parse(badAlignRes.stdout || badAlignRes.stderr).error.code, 'INVALID_WAV');
+
+    // P2-1b: bitsPerSample not a multiple of 8
+    const badBits = encodePcm16Wav(new Float64Array(128), 48000, 1);
+    badBits.writeUInt16LE(12, 34);
+    assert.throws(
+      () => decodeWavBuffer(badBits),
+      (err) => err && err.code === 'INVALID_WAV' && err.exitCode === 2,
+    );
+
+    // P2-2: IEEE float32 WAV with NaN and Infinity fails exit 1 with AUDIO_NON_FINITE_SAMPLES
+    const sr = 48000;
+    const n = 24000;
+    const dataSize = n * 4;
+    const fbuf = Buffer.alloc(44 + dataSize);
+    fbuf.write('RIFF', 0, 'ascii');
+    fbuf.writeUInt32LE(36 + dataSize, 4);
+    fbuf.write('WAVE', 8, 'ascii');
+    fbuf.write('fmt ', 12, 'ascii');
+    fbuf.writeUInt32LE(16, 16);
+    fbuf.writeUInt16LE(3, 20); // IEEE float
+    fbuf.writeUInt16LE(1, 22);
+    fbuf.writeUInt32LE(sr, 24);
+    fbuf.writeUInt32LE(sr * 4, 28);
+    fbuf.writeUInt16LE(4, 32);
+    fbuf.writeUInt16LE(32, 34);
+    fbuf.write('data', 36, 'ascii');
+    fbuf.writeUInt32LE(dataSize, 40);
+    for (let i = 0; i < n; i += 1) {
+      const s = i === 100 ? Number.NaN : i === 200 ? Number.POSITIVE_INFINITY : 0.35 * Math.sin((2 * Math.PI * 440 * i) / sr);
+      fbuf.writeFloatLE(s, 44 + i * 4);
+    }
+    const decodedFloat = decodeWavBuffer(fbuf);
+    assert.equal(decodedFloat.nonFiniteSampleCount, 2);
+
+    const floatPath = path.join(tmp, 'nonfinite.wav');
+    fs.writeFileSync(floatPath, fbuf);
+    const floatRes = runCli(['audio', 'verify', '--input', floatPath, '--json']);
+    assert.equal(floatRes.status, 1, floatRes.stdout + floatRes.stderr);
+    const floatReport = JSON.parse(floatRes.stdout);
+    assert.equal(floatReport.ok, false);
+    assert.ok(floatReport.findings.some((f) => f.code === 'AUDIO_NON_FINITE_SAMPLES'));
+    assert.equal(validateAudioVerifyReport(floatReport).ok, true);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
