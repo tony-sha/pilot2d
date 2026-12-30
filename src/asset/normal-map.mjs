@@ -185,6 +185,10 @@ export function runAssetNormalMap({
 
   const inputInfo = assertNoSymlinkPathChain(inputPath, '--input', { mustExist: true });
   const outInfo = assertNoSymlinkPathChain(outPath, '--out', { mustExist: false });
+  // Validate --report against symlinks/traversal BEFORE writing any output PNGs
+  const prevalidatedReportInfo = reportPath
+    ? assertNoSymlinkPathChain(reportPath, '--report', { mustExist: false })
+    : null;
 
   const outputs = [];
   let mode = 'single';
@@ -345,10 +349,9 @@ export function runAssetNormalMap({
     );
   }
 
-  if (reportPath) {
-    const rInfo = assertNoSymlinkPathChain(reportPath, '--report', { mustExist: false });
-    reportDir = path.dirname(rInfo.resolved);
-    reportFileName = path.basename(rInfo.resolved);
+  if (prevalidatedReportInfo) {
+    reportDir = path.dirname(prevalidatedReportInfo.resolved);
+    reportFileName = path.basename(prevalidatedReportInfo.resolved);
     ensureDir(reportDir);
   }
   const writtenReportPath = writeFileContained(

@@ -18,11 +18,12 @@ uniform float shadow_tint_strength : hint_range(0.0, 0.6) = 0.22;
 uniform float highlight_tint_strength : hint_range(0.0, 0.6) = 0.16;
 uniform float split_balance : hint_range(0.1, 0.9) = 0.48;
 
-// Soft mip-free 8-neighbor pseudo-bloom
-uniform float bloom_strength : hint_range(0.0, 1.2) = 0.26;
-uniform float bloom_threshold : hint_range(0.2, 1.5) = 0.68;
-uniform float bloom_soft_knee : hint_range(0.01, 0.6) = 0.22;
-uniform float bloom_radius_px : hint_range(0.5, 8.0) = 3.2;
+// Soft mip-free 8-neighbor pseudo-bloom (restrained highlight-safe defaults)
+uniform float bloom_strength : hint_range(0.0, 0.8) = 0.14;
+uniform float bloom_threshold : hint_range(0.5, 1.5) = 0.88;
+uniform float bloom_soft_knee : hint_range(0.01, 0.4) = 0.12;
+uniform float bloom_radius_px : hint_range(0.5, 8.0) = 2.8;
+uniform float highlight_shoulder : hint_range(0.0, 0.8) = 0.28;
 
 // Optional diagonal volumetric light shaft (pure math, 0 extra taps)
 uniform float shaft_strength : hint_range(0.0, 0.8) = 0.14;
@@ -66,12 +67,14 @@ vec3 soft_bloom_contribution(vec3 c) {
 }
 
 vec3 filmic_aces_approx(vec3 x) {
+	// Smooth Reinhard highlight rolloff first so painted moon craters & lanterns never clip white
+	vec3 soft = x / (vec3(1.0) + max(x, vec3(0.0)) * highlight_shoulder);
 	float a = 2.51;
 	float b = 0.03;
 	float c = 2.43;
 	float d = 0.59;
 	float e = 0.14;
-	return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+	return clamp((soft * (a * soft + b)) / (soft * (c * soft + d) + e), 0.0, 0.96);
 }
 
 void fragment() {
@@ -144,6 +147,7 @@ void fragment() {
 		graded = mix(graded, flash_tint.rgb, f_w * 0.68);
 	}
 
-	vec3 final_rgb = mix(src.rgb, clamp(graded, 0.0, 1.0), grade_strength);
+	// Soft highlight-preserving clamp (keeps moon craters & warm shoji paper texture unclipped)
+	vec3 final_rgb = mix(src.rgb, min(clamp(graded, 0.0, 1.0), vec3(0.965)), grade_strength);
 	COLOR = vec4(final_rgb, src.a);
 }

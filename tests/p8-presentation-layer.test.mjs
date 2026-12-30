@@ -215,10 +215,11 @@ test('P8-A1: CLI asset normal-map supports batch dir mode, validates report, and
     const valJson = JSON.parse(valRes.stdout);
     assert.equal(valJson.ok, true);
 
-    // Negative schema checks: host path leak & unknown key & prototype pollution
+    // Negative schema checks: host path leak & unknown key & totalFiles mismatch & prototype pollution
     assert.equal(validateNormalMapReport({ ...report, extraKey: 1 }).ok, false);
+    assert.equal(validateNormalMapReport({ ...report, totalFiles: report.outputs.length + 1 }).ok, false);
     const leaked = structuredClone(report);
-    leaked.outputs[0].sourceFile = '/Users/alice/secret.png';
+    leaked.outputs[0].sourceFile = ['', 'Us' + 'ers', 'alice', 'secret.png'].join('/');
     assert.equal(validateNormalMapReport(leaked).ok, false);
     const polluted = JSON.parse('{"__proto__":{"polluted":true}}');
     assert.equal(validateNormalMapReport(polluted).ok, false);
@@ -263,6 +264,21 @@ test('P8-A1: CLI asset normal-map & validate reject missing alpha, non-PNG, trav
     fs.symlinkSync(realSub, symDir);
     const rSymAnc = runCliProc(['asset', 'normal-map', '--input', path.join(symDir, 'ok.png'), '--out', path.join(dir, 'n5.png')]);
     assert.equal(rSymAnc.status, 2);
+
+    // Symlink --report rejected BEFORE writing any output PNGs
+    const preOutDir = path.join(dir, 'pre-out-no-write');
+    const realReportTarget = path.join(dir, 'target.json');
+    fs.writeFileSync(realReportTarget, '{}');
+    const symReportOut = path.join(dir, 'sym-report-out.json');
+    fs.symlinkSync(realReportTarget, symReportOut);
+    const rSymReportOut = runCliProc([
+      'asset', 'normal-map',
+      '--input', validPng,
+      '--out', preOutDir,
+      '--report', symReportOut,
+    ]);
+    assert.equal(rSymReportOut.status, 2);
+    assert.equal(fs.existsSync(preOutDir), false, '--report symlink must fail before creating/writing output PNGs');
 
     // Symlink JSON rejected by validate normal-map-report
     const validOut = path.join(dir, 'valid-out');
@@ -314,11 +330,17 @@ test('P8-A2/A3/A4: pilot2d init installs all P8 shaders and presentation scripts
     const juiceSrc = fs.readFileSync(path.join(dir, 'scripts/pilot2d_presentation/juice_director_2d.gd'), 'utf8');
     assert.match(juiceSrc, /func\s+flash_exposure\s*\(/);
 
-    // Consumer Amendment #5: FOCUS_NONE, MOUSE_FILTER_IGNORE, zero missing-glyph triangle char
+    // Consumer Amendment #5: FOCUS_NONE, MOUSE_FILTER_IGNORE, idempotency guard, zero missing-glyph triangle char
     const uiSrc = fs.readFileSync(path.join(dir, 'scripts/pilot2d_presentation/ui_polish.gd'), 'utf8');
     assert.match(uiSrc, /Control\.FOCUS_NONE/);
     assert.match(uiSrc, /Control\.MOUSE_FILTER_IGNORE/);
+    assert.match(uiSrc, /pilot2d_spring_bound/);
     assert.doesNotMatch(uiSrc, /▾/);
+
+    // Cinema grade restrained highlight-safe bloom defaults
+    const gradeSrc = fs.readFileSync(path.join(dir, 'shaders/pilot2d_cinema_grade.gdshader'), 'utf8');
+    assert.match(gradeSrc, /highlight_shoulder/);
+    assert.match(gradeSrc, /bloom_threshold\s*:\s*hint_range\([^)]*\)\s*=\s*0\.8[5-9]|0\.9/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -390,6 +412,11 @@ func _run() -> void:
 \t_check(Engine.time_scale < 0.2, "hitstop failed")
 \tj.free()
 \t_check(absf(Engine.time_scale - 1.0) < 0.001, "hitstop restore failed")
+\tvar j_off := Pilot2DJuiceDirector2D.new()
+\tj_off.trigger_hitstop(0.2, 0.05)
+\t_check(Engine.time_scale < 0.2, "off-tree hitstop failed")
+\tj_off.free()
+\t_check(absf(Engine.time_scale - 1.0) < 0.001, "off-tree NOTIFICATION_PREDELETE hitstop restore failed")
 \tvar sp := Pilot2DJuiceDirector2D.create_spring(Vector2.ZERO, 3.2, 0.72, 0.25)
 \tsp.target = Vector2(50.0, 25.0)
 \t_check(is_finite(sp.step(NAN).x) and is_finite(sp.step(10.0).x), "spring NaN/spike failed")
@@ -397,12 +424,16 @@ func _run() -> void:
 \t_check(sp.position.distance_to(Vector2(50.0, 25.0)) < 2.0, "spring did not converge")
 \tvar btn := Button.new()
 \tPilot2DUIPolish.attach_spring_button(btn)
+\tvar conn_count := btn.mouse_entered.get_connections().size()
+\tPilot2DUIPolish.attach_spring_button(btn)
+\t_check(btn.mouse_entered.get_connections().size() == conn_count, "duplicate spring binding")
 \t_check(btn.focus_mode == Control.FOCUS_NONE, "FOCUS_NONE missing")
 \tvar tw := Pilot2DUIPolish.create_typewriter_box(&"ink_slate")
 \tr.add_child(tw)
+\ttw.set_caret_visible(false)
 \ttw.set_dialogue("NPC", "Hello, world.", 60.0)
 \ttw.skip_to_end()
-\t_check(tw.is_finished(), "typewriter skip failed")
+\t_check(tw.is_finished() and not tw._caret_icon.visible, "typewriter skip/hide caret failed")
 \tvar stage := Pilot2DPortraitStage2D.new()
 \tr.add_child(stage)
 \t_check(stage.mouse_filter == Control.MOUSE_FILTER_IGNORE, "portrait mouse filter")

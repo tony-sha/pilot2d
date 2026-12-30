@@ -29,15 +29,18 @@ class MotionRibbon extends Line2D:
 
 		var curve := Curve.new()
 		curve.add_point(Vector2(0.0, 0.0))
-		curve.add_point(Vector2(0.65, 0.72))
-		curve.add_point(Vector2(1.0, 1.0))
+		curve.add_point(Vector2(0.32, 0.52))
+		curve.add_point(Vector2(0.62, 1.0))
+		curve.add_point(Vector2(0.86, 0.42))
+		curve.add_point(Vector2(1.0, 0.0))
 		width_curve = curve
 
 		var grad := Gradient.new()
 		grad.set_offset(0, 0.0)
 		grad.set_color(0, Color(trail_color.r, trail_color.g, trail_color.b, 0.0))
-		grad.set_offset(1, 1.0)
-		grad.set_color(1, trail_color)
+		grad.add_point(0.62, Color(trail_color.r, trail_color.g, trail_color.b, trail_color.a))
+		grad.set_offset(grad.get_point_count() - 1, 1.0)
+		grad.set_color(grad.get_point_count() - 1, Color(1.0, 0.96, 0.88, 0.0))
 		gradient = grad
 
 	func push_point(world_pos: Vector2) -> void:

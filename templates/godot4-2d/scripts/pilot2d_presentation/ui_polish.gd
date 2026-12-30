@@ -126,6 +126,10 @@ static func attach_spring_button(
 ) -> void:
 	if btn == null:
 		return
+	# Idempotency guard: never attach duplicate spring/foley lambda handlers
+	if btn.has_meta(&"pilot2d_spring_bound"):
+		return
+	btn.set_meta(&"pilot2d_spring_bound", true)
 	# Mandatory web trap-proofing: prevent accidental Space triggering focused buttons.
 	btn.focus_mode = Control.FOCUS_NONE
 	btn.pivot_offset = btn.size * 0.5
@@ -198,6 +202,7 @@ class TypewriterBox extends PanelContainer:
 	var _pause_remaining: float = 0.0
 	var _caret_time: float = 0.0
 	var _finished: bool = true
+	var show_caret: bool = true
 
 	func _init(palette: StringName = &"noir_parchment") -> void:
 		palette_name = palette
@@ -274,6 +279,15 @@ class TypewriterBox extends PanelContainer:
 		_caret_icon.modulate.a = 0.0
 		footer.add_child(_caret_icon)
 
+	func set_caret_visible(enabled: bool) -> void:
+		show_caret = enabled
+		if _caret_icon != null:
+			_caret_icon.visible = enabled
+			if not enabled:
+				_caret_icon.modulate.a = 0.0
+			elif _finished:
+				_caret_icon.modulate.a = 1.0
+
 	func set_dialogue(speaker: String, text: String, cps: float = 34.0) -> void:
 		_speaker_label.text = speaker.to_upper()
 		_speaker_badge.visible = speaker.length() > 0
@@ -284,14 +298,16 @@ class TypewriterBox extends PanelContainer:
 		_pause_remaining = 0.0
 		_finished = text.length() == 0
 		_body_label.text = ""
-		_caret_icon.modulate.a = 1.0 if _finished else 0.0
+		_caret_icon.visible = show_caret
+		_caret_icon.modulate.a = 1.0 if (_finished and show_caret) else 0.0
 
 	func skip_to_end() -> void:
 		_visible_count = _full_text.length()
 		_body_label.text = _full_text
 		_pause_remaining = 0.0
 		_finished = true
-		_caret_icon.modulate.a = 1.0
+		_caret_icon.visible = show_caret
+		_caret_icon.modulate.a = 1.0 if show_caret else 0.0
 
 	func is_finished() -> bool:
 		return _finished
@@ -317,7 +333,8 @@ class TypewriterBox extends PanelContainer:
 		_caret_time += safe_dt
 
 		if _finished:
-			_caret_icon.modulate.a = 0.45 + 0.55 * (0.5 + 0.5 * sin(_caret_time * 5.2))
+			_caret_icon.visible = show_caret
+			_caret_icon.modulate.a = (0.45 + 0.55 * (0.5 + 0.5 * sin(_caret_time * 5.2))) if show_caret else 0.0
 			return
 
 		if _pause_remaining > 0.0:
@@ -338,7 +355,8 @@ class TypewriterBox extends PanelContainer:
 
 		if _visible_count >= _full_text.length():
 			_finished = true
-			_caret_icon.modulate.a = 1.0
+			_caret_icon.visible = show_caret
+			_caret_icon.modulate.a = 1.0 if show_caret else 0.0
 
 	func _process(delta: float) -> void:
 		step(delta)

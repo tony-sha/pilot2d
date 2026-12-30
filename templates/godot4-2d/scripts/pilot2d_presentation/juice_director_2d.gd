@@ -247,3 +247,8 @@ func _exit_tree() -> void:
 	clear_hitstop()
 	_flash_amount = 0.0
 	_apply_flash_visual()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		clear_hitstop()

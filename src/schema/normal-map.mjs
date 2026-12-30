@@ -110,6 +110,9 @@ export function validateNormalMapReport(data) {
   if (!Array.isArray(data.outputs) || data.outputs.length === 0) {
     c.add('/outputs', 'Expected non-empty array of output entries');
   } else {
+    if (Number.isInteger(data.totalFiles) && data.totalFiles !== data.outputs.length) {
+      c.add('/totalFiles', `Expected totalFiles (${data.totalFiles}) to equal outputs.length (${data.outputs.length})`);
+    }
     data.outputs.forEach((entry, idx) => {
       const ptr = joinPointer('/outputs', idx);
       if (!isPlainObject(entry)) {
