@@ -12,7 +12,8 @@ uniform vec4 rim_color : source_color = vec4(1.0, 0.84, 0.54, 1.0);
 uniform float rim_strength : hint_range(0.0, 2.0) = 0.72;
 uniform float rim_width_px : hint_range(1.0, 6.0) = 2.4;
 uniform float rim_power : hint_range(1.5, 6.0) = 2.6;
-uniform vec2 light_dir = vec2(-0.78, 0.62);
+// Godot 2D +Y down: (-0.78, -0.62) = top-left key light
+uniform vec2 light_dir = vec2(-0.78, -0.62);
 
 // Warm/cool hemisphere ambient bounce
 uniform vec4 ambient_top_color : source_color = vec4(1.0, 0.92, 0.78, 1.0);
@@ -52,22 +53,24 @@ void fragment() {
 	float min_neighbor = min(min(a_l, a_r), min(a_u, a_d));
 	float sil_edge = clamp((a - min_neighbor) * 1.15, 0.0, 1.0);
 
-	// Outward-facing 2D silhouette normal (image UV +Y is down, OpenGL normal +Y is up)
-	vec2 grad_alpha = vec2(a_l - a_r, a_d - a_u);
+	// Outward-facing 2D silhouette normal (image UV +Y is down, Godot 2D LIGHT_DIRECTION +Y is down)
+	vec2 grad_alpha = vec2(a_l - a_r, a_u - a_d);
 	vec2 sil_n = length(grad_alpha) > 0.001 ? normalize(grad_alpha) : vec2(0.0, 0.0);
 
 	vec2 dir_n = sil_n;
 	if (use_normal_map) {
 		vec3 nm = texture(normal_map, UV).rgb * 2.0 - 1.0;
-		NORMAL = normalize(vec3(nm.x, nm.y, max(nm.z, 0.25)));
-		vec2 nm_xy = nm.xy;
+		// Convert OpenGL +Y up normal map into Godot 4 2D +Y down space
+		vec3 nm_godot = normalize(vec3(nm.x, -nm.y, max(nm.z, 0.25)));
+		NORMAL = nm_godot;
+		vec2 nm_xy = nm_godot.xy;
 		if (length(nm_xy) > 0.05) {
 			dir_n = normalize(mix(sil_n, normalize(nm_xy), 0.7));
 		}
 	}
 
 	// Strictly directional lit-side rim mask: NO omnidirectional halo!
-	vec2 l_dir = length(light_dir) > 0.001 ? normalize(light_dir) : vec2(-0.78, 0.62);
+	vec2 l_dir = length(light_dir) > 0.001 ? normalize(light_dir) : vec2(-0.78, -0.62);
 	float ndl = max(dot(dir_n, l_dir), 0.0);
 	float dir_rim = sil_edge * pow(max(ndl, 0.0), max(rim_power, 1.5)) * rim_strength * a;
 

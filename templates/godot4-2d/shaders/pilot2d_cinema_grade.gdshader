@@ -144,7 +144,8 @@ void fragment() {
 	// Eye-safe exposure flash (capped soft ivory blend, never blinding whiteout)
 	if (flash_amount > 0.001) {
 		float f_w = clamp(flash_amount, 0.0, 0.82);
-		graded = mix(graded, flash_tint.rgb, f_w * 0.68);
+		vec3 safe_flash_tint = clamp(flash_tint.rgb, vec3(0.0), vec3(1.0));
+		graded = mix(graded, safe_flash_tint, f_w * 0.68);
 	}
 
 	// Soft highlight-preserving clamp (keeps moon craters & warm shoji paper texture unclipped)

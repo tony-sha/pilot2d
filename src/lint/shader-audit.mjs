@@ -1093,6 +1093,15 @@ function collectProjectReferenceFiles(rootDir) {
   return files;
 }
 
+function normalizeResRelPath(rawRel) {
+  if (typeof rawRel !== 'string' || rawRel.length === 0) return null;
+  const cleaned = rawRel.replaceAll('\\', '/');
+  if (cleaned.split('/').some((seg) => seg === '..')) return null;
+  const norm = path.posix.normalize(cleaned).replace(/^\.\//, '').replace(/^\/+/, '');
+  if (!norm || norm === '.' || norm.startsWith('..')) return null;
+  return norm;
+}
+
 function computeActiveScreenTextureShaders(rootDir, screenShaderFiles) {
   const refFiles = collectProjectReferenceFiles(rootDir);
   if (refFiles.length === 0) {
@@ -1135,7 +1144,8 @@ function computeActiveScreenTextureShaders(rootDir, screenShaderFiles) {
             }
             if (!inAutoload) continue;
             const am = trimmed.match(/res:\/\/([^"'\s]+\.gd)/i);
-            if (am && byRel.has(am[1])) roots.add(am[1]);
+            const normAutoload = am ? normalizeResRelPath(am[1]) : null;
+            if (normAutoload && byRel.has(normAutoload)) roots.add(normAutoload);
           }
         }
       } catch {
@@ -1163,8 +1173,8 @@ function computeActiveScreenTextureShaders(rootDir, screenShaderFiles) {
 
     // Follow explicit res://*.gd / .tscn / .tres references
     for (const m of text.matchAll(/res:\/\/([^"'\s\)]+\.(?:gd|tscn|tres))/gi)) {
-      const target = m[1];
-      if (byRel.has(target) && !reachable.has(target)) queue.push(target);
+      const target = normalizeResRelPath(m[1]);
+      if (target && byRel.has(target) && !reachable.has(target)) queue.push(target);
     }
 
     // Follow sibling script references via path_join("foo.gd")

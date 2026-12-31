@@ -168,6 +168,14 @@ function defaultNormalOutputName(fileName, suffix = DEFAULT_NORMAL_SUFFIX) {
   return `${base}${suffix}.png`;
 }
 
+function normalizeCollisionKey(absPath) {
+  const resolved = path.resolve(absPath);
+  if (process.platform === 'darwin' || process.platform === 'win32') {
+    return resolved.toLowerCase();
+  }
+  return resolved;
+}
+
 /**
  * CLI/API entry point for `pilot2d asset normal-map`.
  * Supports single RGBA PNG or batch directory mode, rejecting symlinks, path traversal,
@@ -219,8 +227,6 @@ export function runAssetNormalMap({
     if (outInfo.stat && !outInfo.stat.isDirectory()) {
       throw new Pilot2DError('--out must be a directory when --input is a directory', 2, 'NOT_DIR');
     }
-    ensureDir(outInfo.resolved);
-    reportDir = outInfo.resolved;
 
     const entries = fs.readdirSync(inputInfo.resolved, { withFileTypes: true });
     const pngNames = [];
@@ -252,10 +258,42 @@ export function runAssetNormalMap({
       );
     }
 
+    // Phase 1: check all input/output collisions and validate every PNG BEFORE any disk write
+    const inputKeys = new Set(
+      pngNames.map((name) => normalizeCollisionKey(path.join(inputInfo.resolved, name))),
+    );
+    const seenOutputKeys = new Map();
+    const plannedJobs = [];
     for (const name of pngNames) {
       const spritePath = path.join(inputInfo.resolved, name);
+      const outFileName = defaultNormalOutputName(name, safeSuffix);
+      const outFilePath = path.join(outInfo.resolved, outFileName);
+      const outKey = normalizeCollisionKey(outFilePath);
+      if (inputKeys.has(outKey)) {
+        throw new Pilot2DError(
+          `Output path collides with input file ("${outFileName}")`,
+          2,
+          'PATH_COLLISION',
+        );
+      }
+      if (seenOutputKeys.has(outKey)) {
+        throw new Pilot2DError(
+          `Duplicate batch output path collision between "${seenOutputKeys.get(outKey)}" and "${name}" ("${outFileName}")`,
+          2,
+          'PATH_COLLISION',
+        );
+      }
+      seenOutputKeys.set(outKey, name);
       const { image, hasAlpha } = loadSpritePngForNormalMap(spritePath, `--input/${name}`);
-      const res = generateVolumeNormalMap(image, {
+      plannedJobs.push({ name, outFileName, image, hasAlpha });
+    }
+
+    // Phase 2: all validations succeeded; create output directory and write PNGs
+    ensureDir(outInfo.resolved);
+    reportDir = outInfo.resolved;
+
+    for (const job of plannedJobs) {
+      const res = generateVolumeNormalMap(job.image, {
         volume,
         detail,
         strength,
@@ -263,11 +301,10 @@ export function runAssetNormalMap({
         invertY,
         preserveAlpha,
       });
-      const outFileName = defaultNormalOutputName(name, safeSuffix);
-      writeFileContained(outInfo.resolved, outFileName, encodePng(res.image));
+      writeFileContained(outInfo.resolved, job.outFileName, encodePng(res.image));
       outputs.push({
-        sourceFile: name,
-        outputFile: outFileName,
+        sourceFile: job.name,
+        outputFile: job.outFileName,
         width: res.meta.width,
         height: res.meta.height,
         minZ: res.meta.minZ,
@@ -277,7 +314,7 @@ export function runAssetNormalMap({
         insidePixels: res.meta.insidePixels,
         transparentPixels: res.meta.transparentPixels,
         nonFlatPct: res.meta.nonFlatPct,
-        hasAlpha,
+        hasAlpha: job.hasAlpha,
       });
     }
   } else if (inputInfo.stat.isFile()) {
@@ -301,6 +338,14 @@ export function runAssetNormalMap({
     } else {
       outDir = path.dirname(outInfo.resolved);
       outFileName = path.basename(outInfo.resolved);
+    }
+    const finalOutPath = path.join(outDir, outFileName);
+    if (normalizeCollisionKey(finalOutPath) === normalizeCollisionKey(inputInfo.resolved)) {
+      throw new Pilot2DError(
+        `Refusing to overwrite input file ("${sourceBase}") with normal-map output`,
+        2,
+        'PATH_COLLISION',
+      );
     }
     ensureDir(outDir);
     reportDir = outDir;

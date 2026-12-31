@@ -33,6 +33,11 @@ func set_slot(slot_id: StringName, texture: Texture2D, side: StringName = &"left
 		add_child(rect)
 
 	rect.texture = texture
+	if texture != null:
+		var tex_size := texture.get_size()
+		if tex_size.x > 0.0 and tex_size.y > 0.0:
+			rect.custom_minimum_size = tex_size
+			rect.size = tex_size
 	var side_sign := -1.0 if side == &"left" else 1.0
 	var hidden_x := base_pos.x + side_sign * slide_offset_px
 	_slots[slot_id] = {

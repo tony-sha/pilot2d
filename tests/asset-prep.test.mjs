@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createImage, fillRect } from '../src/imaging/png.mjs';
-import { applyChromaMatte, applyFloodMatte, applyMatte } from '../src/imaging/matte.mjs';
+import { applyChromaMatte, applyFloodMatte, applyMatte, getMattingVenvDir } from '../src/imaging/matte.mjs';
 import { applyPaletteCalibration } from '../src/imaging/palette.mjs';
 import { generateNormalMap } from '../src/imaging/normal-map.mjs';
 import { formatCanvasTextureTres } from '../src/imaging/godot-resources.mjs';
@@ -51,10 +52,19 @@ test('flood matte preserves enclosed matching interior region', () => {
 
 test('ai matte fails cleanly with actionable error when venv is absent', () => {
   const img = createImage(4, 4, [0, 0, 0, 255]);
-  assert.throws(
-    () => applyMatte(img, 'ai', { inputFilePath: 'x.png', tempOutPath: '/tmp/unused.png' }),
-    /pilot2d setup matting/i,
-  );
+  const absentDir = path.join(os.tmpdir(), `pilot2d-no-venv-${process.pid}-${Date.now()}`);
+  const prev = process.env.PILOT2D_MATTING_VENV_DIR;
+  process.env.PILOT2D_MATTING_VENV_DIR = absentDir;
+  try {
+    assert.equal(getMattingVenvDir(), absentDir);
+    assert.throws(
+      () => applyMatte(img, 'ai', { inputFilePath: 'x.png', tempOutPath: '/tmp/unused.png' }),
+      /pilot2d setup matting/i,
+    );
+  } finally {
+    if (prev === undefined) delete process.env.PILOT2D_MATTING_VENV_DIR;
+    else process.env.PILOT2D_MATTING_VENV_DIR = prev;
+  }
 });
 
 test('palette calibration preserves multiple accents and neutralizes unauthorized hues', () => {

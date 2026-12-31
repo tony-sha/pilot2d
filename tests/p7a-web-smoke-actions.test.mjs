@@ -21,6 +21,10 @@ import { createImage, fillRect } from '../src/imaging/png.mjs';
 const BIN = path.resolve('bin/pilot2d.mjs');
 const FAKE_MAC_PREFIX = '/' + 'Users';
 const HAS_CHROME = findChromeBinary().found;
+const HAS_WEBSOCKET = typeof globalThis.WebSocket === 'function';
+const LIVE_CHROME_SKIP_REASON = !HAS_CHROME
+  ? 'Chrome/Chromium binary unavailable'
+  : (!HAS_WEBSOCKET ? 'Requires Node.js built-in WebSocket (Node >= 22)' : false);
 const ARCHIVE_DIR = process.env.PILOT2D_ARCHIVE_P7A_DIR || '';
 
 function runCli(args, env = process.env) {
@@ -543,7 +547,7 @@ test('S4: validateWebSmokeReport preserves backwards compatibility and guards ac
   assert.equal(validateWebSmokeReport(invertedThresholds).ok, false);
 });
 
-test('S5 (live Chrome): HTTP click + ArrowRight + assertDiff PASS & zero orphan PIDs', { skip: !HAS_CHROME }, () => {
+test('S5 (live Chrome): HTTP click + ArrowRight + assertDiff PASS & zero orphan PIDs', { skip: LIVE_CHROME_SKIP_REASON }, () => {
   const root = makeTempDir('pilot2d-p7a-http-');
   const webDir = path.join(root, 'web');
   const outDir = path.join(root, 'out');
@@ -611,7 +615,7 @@ test('S5 (live Chrome): HTTP click + ArrowRight + assertDiff PASS & zero orphan 
   }
 });
 
-test('S5 (live Chrome): negative assertDiff fails exit 1 & action timeout fails exit 1 with 0 orphan PIDs', { skip: !HAS_CHROME }, () => {
+test('S5 (live Chrome): negative assertDiff fails exit 1 & action timeout fails exit 1 with 0 orphan PIDs', { skip: LIVE_CHROME_SKIP_REASON }, () => {
   const root = makeTempDir('pilot2d-p7a-neg-');
   const webDir = path.join(root, 'web');
   const outDiff = path.join(root, 'out-diff');
@@ -681,7 +685,7 @@ test('S5 (live Chrome): negative assertDiff fails exit 1 & action timeout fails 
   }
 });
 
-test('S5 (live Chrome): --sandbox-iframe OOPIF click + keypress PASS & 0 orphan PIDs', { skip: !HAS_CHROME }, () => {
+test('S5 (live Chrome): --sandbox-iframe OOPIF click + keypress PASS & 0 orphan PIDs', { skip: LIVE_CHROME_SKIP_REASON }, () => {
   const root = makeTempDir('pilot2d-p7a-oopif-');
   const webDir = path.join(root, 'web');
   const outDir = path.join(root, 'out');
@@ -736,7 +740,7 @@ test('S5 (live Chrome): --sandbox-iframe OOPIF click + keypress PASS & 0 orphan 
   }
 });
 
-test('S5 (live Chrome): --file (file://) interactive page click + assertDiff PASS & 0 orphan PIDs', { skip: !HAS_CHROME }, () => {
+test('S5 (live Chrome): --file (file://) interactive page click + assertDiff PASS & 0 orphan PIDs', { skip: LIVE_CHROME_SKIP_REASON }, () => {
   const root = makeTempDir('pilot2d-p7a-file-');
   const htmlPath = path.join(root, 'game-single.html');
   const outDir = path.join(root, 'out');
@@ -784,7 +788,7 @@ test('S5 (live Chrome): --file (file://) interactive page click + assertDiff PAS
   }
 });
 
-test('P1-1 (live Chrome): --sandbox-iframe OOPIF keypress before any click reaches canvas & window with exit 0 & 0 orphan PIDs', { skip: !HAS_CHROME }, () => {
+test('P1-1 (live Chrome): --sandbox-iframe OOPIF keypress before any click reaches canvas & window with exit 0 & 0 orphan PIDs', { skip: LIVE_CHROME_SKIP_REASON }, () => {
   const root = makeTempDir('pilot2d-p7a-oopif-key-');
   const webDir = path.join(root, 'web');
   const outDir = path.join(root, 'out');
@@ -849,7 +853,7 @@ test('P1-1 (live Chrome): --sandbox-iframe OOPIF keypress before any click reach
   }
 });
 
-test('S3/S5 (live Chrome): SIGTERM anti-orphan kills entire Chrome process group and deletes temp profile', { skip: !HAS_CHROME || process.platform === 'win32' }, async () => {
+test('S3/S5 (live Chrome): SIGTERM anti-orphan kills entire Chrome process group and deletes temp profile', { skip: LIVE_CHROME_SKIP_REASON || (process.platform === 'win32' ? 'POSIX process group test' : false) }, async () => {
   const root = makeTempDir('pilot2d-p7a-sigterm-');
   const webDir = path.join(root, 'web');
   const outDir = path.join(root, 'out');

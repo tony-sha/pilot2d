@@ -78,6 +78,9 @@ static func _make_box(
 	return sb
 
 
+## Builds an editorial Theme for UI panels, labels, and buttons.
+## Note: a Theme alone cannot disable keyboard focus (Space-key accidental press on buttons).
+## Prefer `apply_editorial_theme(root)` or call `attach_spring_button()` on every BaseButton.
 static func create_editorial_theme(palette: StringName = &"noir_parchment") -> Theme:
 	var p: Dictionary = PALETTES.get(palette, PALETTES[&"noir_parchment"])
 	var theme := Theme.new()
@@ -104,6 +107,28 @@ static func create_editorial_theme(palette: StringName = &"noir_parchment") -> T
 
 	theme.set_font_size("font_size", "Label", 18)
 	theme.set_font_size("font_size", "Button", 17)
+	return theme
+
+
+static func _disable_button_focus_recursive(node: Node) -> void:
+	if node == null:
+		return
+	if node is BaseButton:
+		(node as BaseButton).focus_mode = Control.FOCUS_NONE
+	for child in node.get_children():
+		_disable_button_focus_recursive(child)
+
+
+## Applies `create_editorial_theme()` to `root` (when `root` is a Control) and
+## recursively sets `focus_mode = Control.FOCUS_NONE` on all BaseButton nodes
+## (including `root` itself) when `disable_button_focus` is true.
+static func apply_editorial_theme(root: Node, disable_button_focus: bool = true) -> Theme:
+	var theme := create_editorial_theme()
+	if root != null:
+		if root is Control:
+			(root as Control).theme = theme
+		if disable_button_focus:
+			_disable_button_focus_recursive(root)
 	return theme
 
 

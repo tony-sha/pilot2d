@@ -172,6 +172,30 @@ test('P8-A1: generateVolumeNormalMap emits unit normals, minZ > 0.55, neutral ex
   // Legacy API remains backwards-compatible
   const legacy = generateNormalMap(makeOpaqueRgbPng(16, 16), { convention: 'opengl', sdfBevelPx: 4 });
   assert.equal(legacy.meta.convention, 'opengl');
+
+  // P8.2-A9: every opaque pixel satisfies g_gl + g_dx === 255; transparent stays neutral (128, 128, 255)
+  let checkedOpaque = 0;
+  let checkedTransparent = 0;
+  for (let i = 0; i < sprite.width * sprite.height; i += 1) {
+    const pi = i * 4;
+    if (sprite.data[pi + 3] < 16) {
+      assert.equal(gl.image.data[pi], 128);
+      assert.equal(gl.image.data[pi + 1], 128);
+      assert.equal(gl.image.data[pi + 2], 255);
+      assert.equal(dx.image.data[pi], 128);
+      assert.equal(dx.image.data[pi + 1], 128);
+      assert.equal(dx.image.data[pi + 2], 255);
+      checkedTransparent += 1;
+    } else {
+      assert.equal(
+        gl.image.data[pi + 1] + dx.image.data[pi + 1],
+        255,
+        `Opaque pixel ${i}: g_gl=${gl.image.data[pi + 1]}, g_dx=${dx.image.data[pi + 1]}`,
+      );
+      checkedOpaque += 1;
+    }
+  }
+  assert.ok(checkedOpaque > 1000 && checkedTransparent > 1000);
 });
 
 test('P8-A1: CLI asset normal-map supports batch dir mode, validates report, and rejects host path leaks', () => {
@@ -331,6 +355,52 @@ test('P8-A1: CLI asset normal-map & validate reject missing alpha, non-PNG, trav
     fs.symlinkSync(path.join(validOut, 'normal-map-report.json'), symReport);
     const rSymVal = runCliProc(['validate', 'normal-map-report', symReport]);
     assert.equal(rSymVal.status, 2);
+
+    // P8.2-A2: single mode input == output rejected with exit 2 (PATH_COLLISION) leaving source intact
+    const origBytes = fs.readFileSync(validPng);
+    assert.throws(
+      () => runAssetNormalMap({ inputPath: validPng, outPath: validPng }),
+      (err) => err && err.exitCode === 2 && err.code === 'PATH_COLLISION',
+    );
+    assert.deepEqual(fs.readFileSync(validPng), origBytes);
+    const rSelfCli = runCliProc(['asset', 'normal-map', '--input', validPng, '--out', validPng]);
+    assert.equal(rSelfCli.status, 2);
+    assert.match(rSelfCli.stderr + rSelfCli.stdout, /PATH_COLLISION|overwrite input/i);
+
+    // P8.2-A2: batch mode late MISSING_ALPHA leaves 0 partial PNGs in output dir
+    const lateBatchIn = path.join(dir, 'late-batch-in');
+    const lateBatchOut = path.join(dir, 'late-batch-out');
+    fs.mkdirSync(lateBatchIn, { recursive: true });
+    fs.writeFileSync(path.join(lateBatchIn, 'a_valid.png'), encodePng(makeTestSprite(24, 24)));
+    fs.writeFileSync(path.join(lateBatchIn, 'z_no_alpha.png'), encodeRgbNoAlphaPng(16, 16));
+    assert.throws(
+      () => runAssetNormalMap({ inputPath: lateBatchIn, outPath: lateBatchOut }),
+      (err) => err && err.exitCode === 2 && err.code === 'MISSING_ALPHA',
+    );
+    assert.equal(fs.existsSync(lateBatchOut), false, 'Late batch error must not create output dir or partial PNGs');
+
+    // P8.2-A2: batch mode duplicate normalized output collision (darwin/win32 case folding)
+    if (process.platform === 'darwin' || process.platform === 'win32') {
+      const dupIn = path.join(dir, 'dup-batch-in');
+      const dupOut = path.join(dir, 'dup-batch-out');
+      fs.mkdirSync(dupIn, { recursive: true });
+      fs.writeFileSync(path.join(dupIn, 'Hero.png'), encodePng(makeTestSprite(24, 24)));
+      // Only create lowercase alias if filesystem allows distinct names (case-sensitive APFS)
+      let hasDistinctCase = false;
+      try {
+        fs.writeFileSync(path.join(dupIn, 'hero.png'), encodePng(makeTestSprite(24, 24)), { flag: 'wx' });
+        hasDistinctCase = true;
+      } catch {
+        hasDistinctCase = false;
+      }
+      if (hasDistinctCase) {
+        assert.throws(
+          () => runAssetNormalMap({ inputPath: dupIn, outPath: dupOut }),
+          (err) => err && err.exitCode === 2 && err.code === 'PATH_COLLISION',
+        );
+        assert.equal(fs.existsSync(dupOut), false, 'Duplicate batch collision must write 0 files');
+      }
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -370,6 +440,16 @@ test('P8-A2/A3/A4: pilot2d init installs all P8 shaders and presentation scripts
     assert.match(rimSrc, /a\s*\*\s*v_mod\.a\s*\*\s*tint_color\.a/);
     assert.doesNotMatch(rimSrc, /omni_edge/);
     assert.doesNotMatch(rimSrc, /pow\s*\(\s*edge\s*,\s*0\.5\s*\)/);
+    // P8.2-A1: Godot 4 2D +Y down normal-map & alpha-gradient orientation
+    assert.match(rimSrc, /vec2\s+grad_alpha\s*=\s*vec2\s*\(\s*a_l\s*-\s*a_r\s*,\s*a_u\s*-\s*a_d\s*\)/);
+    assert.match(rimSrc, /normalize\s*\(\s*vec3\s*\(\s*nm\.x\s*,\s*-nm\.y\s*,/);
+    assert.match(rimSrc, /uniform\s+vec2\s+light_dir\s*=\s*vec2\s*\(\s*-0\.78\s*,\s*-0\.62\s*\)/);
+
+    // P8.2-A6: iris transition shrinks radius to -soft and guarantees mask=0 at p<=0, mask=1 at p>=1
+    const transSrc = fs.readFileSync(path.join(dir, 'shaders/pilot2d_transition.gdshader'), 'utf8');
+    assert.match(transSrc, /radius\s*=\s*mix\s*\(\s*max_r\s*,\s*-soft\s*,\s*p\s*\)/);
+    assert.match(transSrc, /if\s*\(\s*p\s*<=\s*0\.0\s*\)\s*\{\s*mask\s*=\s*0\.0;/);
+    assert.match(transSrc, /else\s+if\s*\(\s*p\s*>=\s*1\.0\s*\)\s*\{\s*mask\s*=\s*1\.0;/);
 
     // Consumer Amendment #4: 5th mood darkroom_safelight + flash_exposure()
     const atmoSrc = fs.readFileSync(path.join(dir, 'scripts/pilot2d_presentation/atmosphere_2d.gd'), 'utf8');
@@ -395,9 +475,10 @@ test('P8-A2/A3/A4: pilot2d init installs all P8 shaders and presentation scripts
     assert.equal(valUsage.status, 2);
     assert.match(valUsage.stderr + valUsage.stdout, /normal-map-report/);
 
-    // Cinema grade restrained highlight-safe bloom defaults
+    // Cinema grade restrained highlight-safe bloom defaults + P8.2-A3 flash_tint clamp
     const gradeSrc = fs.readFileSync(path.join(dir, 'shaders/pilot2d_cinema_grade.gdshader'), 'utf8');
     assert.match(gradeSrc, /highlight_shoulder/);
+    assert.match(gradeSrc, /clamp\s*\(\s*flash_tint\.rgb\s*,\s*vec3\s*\(\s*0\.0\s*\)\s*,\s*vec3\s*\(\s*1\.0\s*\)\s*\)/);
     assert.match(gradeSrc, /bloom_threshold\s*:\s*hint_range\([^)]*\)\s*=\s*0\.8[5-9]|0\.9/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -543,6 +624,64 @@ func _run() -> void:
 \tr.add_child(tr)
 \ttr.set_letterbox(true, 0.0, 48.0)
 \t_check(tr.is_letterbox_active(), "letterbox failed")
+\t# P8.2-A3: flash_tint clamped strictly to [0.0, 1.0]
+\tvar j_flash := Pilot2DJuiceDirector2D.new()
+\tr.add_child(j_flash)
+\tj_flash.flash_exposure(0.5, 0.35, Color(2.0, -0.5, 3.0, 1.5))
+\t_check(absf(j_flash._flash_tint.r - 1.0) < 0.001 and absf(j_flash._flash_tint.g) < 0.001 and absf(j_flash._flash_tint.b - 1.0) < 0.001 and absf(j_flash._flash_tint.a - 1.0) < 0.001, "juice flash_tint clamp failed")
+\tj_flash.free()
+\tatmo.set_exposure_flash(0.5, Color(2.0, 2.0, 2.0, 1.5))
+\tvar ft_param: Color = atmo.get_grade_material().get_shader_parameter("flash_tint")
+\t_check(absf(ft_param.r - 1.0) < 0.001 and absf(ft_param.g - 1.0) < 0.001 and absf(ft_param.b - 1.0) < 0.001 and absf(ft_param.a - 1.0) < 0.001, "atmo flash_tint clamp failed")
+\t# P8.2-A4: PortraitStage2D.set_slot sets non-zero custom_minimum_size and size
+\tvar p_img := Image.create(64, 64, false, Image.FORMAT_RGBA8)
+\tp_img.fill(Color(0.8, 0.6, 0.4, 1.0))
+\tvar p_tex := ImageTexture.create_from_image(p_img)
+\tvar p_rect := stage.set_slot(&"hero", p_tex, &"left", Vector2(20, 30))
+\t_check(p_rect.custom_minimum_size == Vector2(64, 64) and p_rect.size == Vector2(64, 64), "PortraitStage2D slot size mismatch")
+\t# P8.2-A5: apply_editorial_theme applies theme & sets FOCUS_NONE recursively on BaseButtons
+\tvar panel := PanelContainer.new()
+\tvar t_btn_a := Button.new()
+\tvar nested := VBoxContainer.new()
+\tvar t_btn_b := Button.new()
+\tnested.add_child(t_btn_b)
+\tpanel.add_child(t_btn_a)
+\tpanel.add_child(nested)
+\tr.add_child(panel)
+\tvar applied_theme := Pilot2DUIPolish.apply_editorial_theme(panel)
+\t_check(applied_theme != null and panel.theme == applied_theme, "apply_editorial_theme did not assign theme")
+\t_check(t_btn_a.focus_mode == Control.FOCUS_NONE and t_btn_b.focus_mode == Control.FOCUS_NONE, "apply_editorial_theme missed descendant BaseButton FOCUS_NONE")
+\tvar root_btn := Button.new()
+\tr.add_child(root_btn)
+\tPilot2DUIPolish.apply_editorial_theme(root_btn)
+\t_check(root_btn.focus_mode == Control.FOCUS_NONE, "apply_editorial_theme missed root BaseButton FOCUS_NONE")
+\t# P8.2-A7: VFX spawn global_position under translated parent + MotionRibbon point aging
+\tvar vfx_parent := Node2D.new()
+\tvfx_parent.position = Vector2(200.0, 150.0)
+\tr.add_child(vfx_parent)
+\tvar ring := Pilot2DVfx2D.spawn_impact_ring(vfx_parent, Vector2(50.0, 40.0))
+\tvar sparks := Pilot2DVfx2D.spawn_spark_burst(vfx_parent, Vector2(50.0, 40.0))
+\tvar dust := Pilot2DVfx2D.spawn_dust_puff(vfx_parent, Vector2(50.0, 40.0))
+\t_check(ring.global_position.distance_to(Vector2(50.0, 40.0)) < 0.01, "spawn_impact_ring global_position wrong: " + str(ring.global_position))
+\t_check(sparks.global_position.distance_to(Vector2(50.0, 40.0)) < 0.01, "spawn_spark_burst global_position wrong: " + str(sparks.global_position))
+\t_check(dust.global_position.distance_to(Vector2(50.0, 40.0)) < 0.01, "spawn_dust_puff global_position wrong: " + str(dust.global_position))
+\tvar ribbon := Pilot2DVfx2D.create_motion_ribbon(vfx_parent)
+\tribbon.max_point_age = 0.25
+\tribbon.push_point(Vector2(0, 0))
+\tribbon._process(0.15)
+\tribbon.push_point(Vector2(10, 0))
+\tribbon._process(0.15)
+\t_check(ribbon.get_point_count() == 1, "MotionRibbon did not prune aged point, count=" + str(ribbon.get_point_count()))
+\tribbon.clear_ribbon()
+\t_check(ribbon.get_point_count() == 0 and ribbon._elapsed == 0.0, "MotionRibbon.clear_ribbon did not reset timestamps")
+\t# P8.2-A8: AnalyticalSpring single 0.04 step advances positively and matches two 0.02 substeps within 1e-4
+\tvar sp1 := Pilot2DJuiceDirector2D.create_spring(Vector2.ZERO, 3.2, 0.72, 0.25)
+\tvar sp2 := Pilot2DJuiceDirector2D.create_spring(Vector2.ZERO, 3.2, 0.72, 0.25)
+\tvar p_one := sp1.step(0.04, Vector2(100.0, 0.0))
+\tsp2.step(0.02, Vector2(100.0, 0.0))
+\tvar p_two := sp2.step(0.02, Vector2(100.0, 0.0))
+\t_check(p_one.x > 0.0, "AnalyticalSpring 0.04 step did not advance positively")
+\t_check(p_one.distance_to(p_two) < 1e-4, "AnalyticalSpring 0.04 vs 2x0.02 diff=" + str(p_one.distance_to(p_two)))
 \tprint("P8_UNIT_GODOT_OK")
 \tquit(0)
 `,
@@ -583,6 +722,14 @@ func _check(ok: bool, msg: String) -> void:
 func _run() -> void:
 \tvar r := Node2D.new()
 \troot.add_child(r)
+\t# P8.2-A10: attach_lit_sprite MUST load vendored shader BEFORE any Pilot2DAtmosphere2D.new()
+\tvar sp_pre := Sprite2D.new()
+\tr.add_child(sp_pre)
+\tvar img_pre := Image.create(8, 8, false, Image.FORMAT_RGBA8)
+\timg_pre.fill(Color(1, 1, 1, 1))
+\tvar rim_pre := Pilot2DAtmosphere2D.attach_lit_sprite(sp_pre, ImageTexture.create_from_image(img_pre))
+\t_check(rim_pre != null and rim_pre.shader != null, "vendored pre-_init rim shader missing")
+\t_check(rim_pre.shader.resource_path.begins_with("res://addons/custom_vendor/p8/"), "pre-_init rim shader not loaded from vendor path: " + rim_pre.shader.resource_path)
 \tvar atmo := Pilot2DAtmosphere2D.new()
 \tr.add_child(atmo)
 \tvar gm := atmo.get_grade_material()

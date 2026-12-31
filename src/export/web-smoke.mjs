@@ -886,6 +886,13 @@ export async function startStaticWebServer({ rootDir, coopCoep = false, sandboxI
         }
       }
       sockets.clear();
+      if (typeof server.closeAllConnections === 'function') {
+        try {
+          server.closeAllConnections();
+        } catch {
+          // Ignore
+        }
+      }
       await new Promise((resolve) => {
         server.close(() => resolve());
       });
@@ -1345,6 +1352,11 @@ export async function runWebSmoke({
         const proc = chromeProc;
         chromeProc = null;
         await terminateProcessCleanly(proc, { useProcessGroup });
+        try { proc.stdout?.destroy(); } catch { /* Ignore */ }
+        try { proc.stderr?.destroy(); } catch { /* Ignore */ }
+        try { proc.stdout?.unref?.(); } catch { /* Ignore */ }
+        try { proc.stderr?.unref?.(); } catch { /* Ignore */ }
+        try { proc.unref?.(); } catch { /* Ignore */ }
       }
       await removeDirWithRetry(tmpProfile);
       if (serverHandle) {

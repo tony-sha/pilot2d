@@ -1198,3 +1198,70 @@ test('B5: schema/anim.mjs rejects literal ] in resRoot', () => {
   assert.equal(check.ok, false);
   assert.ok(check.errors.some((e) => e.path === '/resRoot'));
 });
+
+test('P8.2-A10: shader audit normalizes res://scripts/./helper.gd and rejects .. traversal', () => {
+  const tmpDot = makeTempDir('pilot2d-p82-dot-');
+  const tmpClean = makeTempDir('pilot2d-p82-clean-');
+  try {
+    const screenSrc = `shader_type canvas_item;
+uniform sampler2D screen_tex : hint_screen_texture, filter_linear;
+void fragment() { COLOR = texture(screen_tex, SCREEN_UV); }
+`;
+    const setupProj = (root, mainRef) => {
+      fs.mkdirSync(path.join(root, 'shaders'), { recursive: true });
+      fs.mkdirSync(path.join(root, 'scenes'), { recursive: true });
+      fs.mkdirSync(path.join(root, 'scripts'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'shaders', 'pass_a.gdshader'), screenSrc, 'utf8');
+      fs.writeFileSync(
+        path.join(root, 'scenes', 'main.tscn'),
+        `[gd_scene format=3]\n[ext_resource type="Script" path="${mainRef}" id="1"]\n`,
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(root, 'scripts', 'helper.gd'),
+        'extends Node2D\nfunc _ready():\n\tvar a = load("res://shaders/pass_a.gdshader")\n',
+        'utf8',
+      );
+    };
+
+    setupProj(tmpDot, 'res://scripts/./helper.gd');
+    setupProj(tmpClean, 'res://scripts/helper.gd');
+
+    const resDot = runShaderAudit({ projectDir: tmpDot, maxScreenTexturePasses: 1 });
+    const resClean = runShaderAudit({ projectDir: tmpClean, maxScreenTexturePasses: 1 });
+    assert.equal(resDot.exitCode, 0);
+    assert.equal(resClean.exitCode, 0);
+    assert.equal(resDot.report.summary.screenTexturePasses, resClean.report.summary.screenTexturePasses);
+    assert.equal(resDot.report.summary.screenTexturePasses, 1);
+
+    // Traversal reference with .. must NOT resolve helper.gd
+    const tmpTrav = makeTempDir('pilot2d-p82-trav-');
+    try {
+      setupProj(tmpTrav, 'res://scripts/../scripts/helper.gd');
+      const resTrav = runShaderAudit({ projectDir: tmpTrav, maxScreenTexturePasses: 1 });
+      assert.equal(resTrav.exitCode, 0);
+      assert.equal(resTrav.report.summary.screenTexturePasses, 0);
+    } finally {
+      fs.rmSync(tmpTrav, { recursive: true, force: true });
+    }
+
+    // Autoload entry using res://scripts/./helper.gd is also normalized
+    const tmpAuto = makeTempDir('pilot2d-p82-auto-');
+    try {
+      setupProj(tmpAuto, 'res://scripts/missing.gd');
+      fs.writeFileSync(
+        path.join(tmpAuto, 'project.godot'),
+        '[autoload]\nHelper="*res://scripts/./helper.gd"\n',
+        'utf8',
+      );
+      const resAuto = runShaderAudit({ projectDir: tmpAuto, maxScreenTexturePasses: 1 });
+      assert.equal(resAuto.exitCode, 0);
+      assert.equal(resAuto.report.summary.screenTexturePasses, 1);
+    } finally {
+      fs.rmSync(tmpAuto, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(tmpDot, { recursive: true, force: true });
+    fs.rmSync(tmpClean, { recursive: true, force: true });
+  }
+});

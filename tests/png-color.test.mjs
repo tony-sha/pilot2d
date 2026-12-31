@@ -218,3 +218,40 @@ test('color science: OKLab roundtrip, circular hue wrap, neutral ramp, WCAG cont
   const ratio = wcagContrastRatio(wcagLuminance(255, 255, 255), wcagLuminance(0, 0, 0));
   assert.ok(Math.abs(ratio - 21) < 0.05);
 });
+
+test('P8.2-A9: decodePng verifies CRC32 on IHDR, PLTE, IDAT, and IEND chunks', () => {
+  const indexed = buildCustomPng({
+    width: 1,
+    height: 1,
+    bitDepth: 8,
+    colorType: 3,
+    plte: Buffer.from([255, 0, 0]),
+    rawScanlines: Buffer.from([0, 0]),
+  });
+  // Valid buffer decodes cleanly
+  assert.equal(decodePng(indexed).width, 1);
+
+  const corruptChunkCrc = (buf, chunkType) => {
+    const copy = Buffer.from(buf);
+    let offset = 8;
+    while (offset + 12 <= copy.length) {
+      const length = copy.readUInt32BE(offset);
+      const type = copy.toString('ascii', offset + 4, offset + 8);
+      if (type === chunkType) {
+        copy[offset + 8 + length + 3] ^= 0xff;
+        return copy;
+      }
+      offset += 12 + length;
+    }
+    throw new Error(`Chunk ${chunkType} not found`);
+  };
+
+  for (const chunkType of ['IHDR', 'PLTE', 'IDAT', 'IEND']) {
+    const bad = corruptChunkCrc(indexed, chunkType);
+    assert.throws(
+      () => decodePng(bad),
+      (err) => err && err.code === 'PNG_CRC_MISMATCH' && new RegExp(chunkType).test(err.message),
+      `Expected PNG_CRC_MISMATCH for corrupted ${chunkType}`,
+    );
+  }
+});

@@ -12,6 +12,11 @@ static var _ring_tex: Texture2D = null
 class MotionRibbon extends Line2D:
 	var max_points: int = 14
 	var smoothing: float = 0.65
+	var max_point_age: float = 0.25
+	var auto_free_after: float = 0.0
+	var _elapsed: float = 0.0
+	var _idle_time: float = 0.0
+	var _point_times: Array[float] = []
 
 	func _init(
 		trail_max_points: int = 14,
@@ -51,11 +56,31 @@ class MotionRibbon extends Line2D:
 			var prev := get_point_position(get_point_count() - 1)
 			pt = prev.lerp(world_pos, clampf(smoothing, 0.1, 1.0))
 		add_point(pt)
+		_point_times.append(_elapsed)
+		_idle_time = 0.0
 		while get_point_count() > max_points:
 			remove_point(0)
+			if _point_times.size() > 0:
+				_point_times.remove_at(0)
 
 	func clear_ribbon() -> void:
 		clear_points()
+		_point_times.clear()
+		_elapsed = 0.0
+		_idle_time = 0.0
+
+	func _process(delta: float) -> void:
+		if not is_finite(delta) or delta <= 0.0:
+			return
+		_elapsed += delta
+		var cutoff := maxf(0.0, max_point_age)
+		while _point_times.size() > 0 and get_point_count() > 0 and (_elapsed - _point_times[0]) > cutoff:
+			remove_point(0)
+			_point_times.remove_at(0)
+		if get_point_count() == 0 and auto_free_after > 0.0:
+			_idle_time += delta
+			if _idle_time >= auto_free_after:
+				queue_free()
 
 
 static func _get_soft_dot_tex() -> Texture2D:
@@ -104,9 +129,9 @@ static func spawn_impact_ring(
 	ring.name = "Pilot2DImpactRing"
 	ring.texture = _get_ring_tex()
 	ring.modulate = color
-	ring.global_position = world_pos
 	ring.scale = Vector2(0.18, 0.18)
 	parent.add_child(ring)
+	ring.global_position = world_pos
 
 	var target_scale := maxf(0.25, max_radius_px / 48.0)
 	if ring.is_inside_tree():
@@ -130,7 +155,6 @@ static func spawn_spark_burst(
 		return null
 	var p := CPUParticles2D.new()
 	p.name = "Pilot2DSparkBurst"
-	p.global_position = world_pos
 	p.texture = _get_soft_dot_tex()
 	p.one_shot = true
 	p.explosiveness = 0.94
@@ -153,6 +177,7 @@ static func spawn_spark_burst(
 	p.color_ramp = grad
 
 	parent.add_child(p)
+	p.global_position = world_pos
 	p.emitting = true
 	if p.is_inside_tree():
 		var tw := p.create_tween()
@@ -171,7 +196,6 @@ static func spawn_dust_puff(
 		return null
 	var p := CPUParticles2D.new()
 	p.name = "Pilot2DDustPuff"
-	p.global_position = world_pos
 	p.texture = _get_soft_dot_tex()
 	p.one_shot = true
 	p.explosiveness = 0.85
@@ -194,6 +218,7 @@ static func spawn_dust_puff(
 	p.color_ramp = grad
 
 	parent.add_child(p)
+	p.global_position = world_pos
 	p.emitting = true
 	if p.is_inside_tree():
 		var tw := p.create_tween()

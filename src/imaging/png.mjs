@@ -93,11 +93,24 @@ export function decodePng(buffer, options = {}) {
     if (length > 0x7fffffff || offset + 4 + length + 4 > buffer.length) {
       throw new Pilot2DError('Truncated or oversized PNG chunk', 2, 'PNG_INVALID');
     }
+    const typeStart = offset;
     const type = buffer.toString('ascii', offset, offset + 4);
     offset += 4;
     const chunkData = buffer.subarray(offset, offset + length);
     offset += length;
-    offset += 4; // skip CRC for decode speed (could verify on strict mode)
+    const expectedCrc = buffer.readUInt32BE(offset);
+    offset += 4;
+
+    if (type === 'IHDR' || type === 'PLTE' || type === 'IDAT' || type === 'IEND') {
+      const actualCrc = crc32(buffer.subarray(typeStart, typeStart + 4 + length));
+      if (actualCrc !== expectedCrc) {
+        throw new Pilot2DError(
+          `PNG ${type} chunk CRC mismatch (expected 0x${expectedCrc.toString(16)}, got 0x${actualCrc.toString(16)})`,
+          2,
+          'PNG_CRC_MISMATCH',
+        );
+      }
+    }
 
     if (type === 'IHDR') {
       if (length !== 13) {

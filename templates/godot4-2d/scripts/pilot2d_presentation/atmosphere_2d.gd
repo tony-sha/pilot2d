@@ -145,12 +145,29 @@ func _ready() -> void:
 	apply_mood(initial_mood, 0.0)
 
 
+static func _resolve_script_dir() -> String:
+	if not _cached_script_dir.is_empty():
+		return _cached_script_dir
+	for entry in ProjectSettings.get_global_class_list():
+		if str(entry.get("class", "")) == "Pilot2DAtmosphere2D":
+			var dir := str(entry.get("path", "")).get_base_dir()
+			if not dir.is_empty():
+				_cached_script_dir = dir
+				return _cached_script_dir
+	var st := get_stack()
+	if st.size() > 0:
+		var src := str(st[0].get("source", ""))
+		if not src.is_empty():
+			_cached_script_dir = src.get_base_dir()
+	return _cached_script_dir
+
+
 func _cache_script_dir() -> String:
 	var script_obj: Script = get_script() as Script
 	var dir := script_obj.resource_path.get_base_dir() if script_obj != null else ""
 	if not dir.is_empty():
 		_cached_script_dir = dir
-	return _cached_script_dir
+	return _resolve_script_dir()
 
 
 static func _resolve_shader_path_from_dir(base_dir: String, shader_file: String, fallback_path: String) -> String:
@@ -249,8 +266,14 @@ func set_exposure_flash(amount: float, tint: Color = Color(1.0, 0.96, 0.88, 1.0)
 	_ensure_nodes()
 	if _grade_mat == null:
 		return
+	var safe_tint := Color(
+		clampf(tint.r, 0.0, 1.0),
+		clampf(tint.g, 0.0, 1.0),
+		clampf(tint.b, 0.0, 1.0),
+		clampf(tint.a, 0.0, 1.0)
+	)
 	_grade_mat.set_shader_parameter("flash_amount", clampf(amount, 0.0, 0.82))
-	_grade_mat.set_shader_parameter("flash_tint", tint)
+	_grade_mat.set_shader_parameter("flash_tint", safe_tint)
 
 
 func set_focus_spotlight(
@@ -404,7 +427,7 @@ static func attach_lit_sprite(
 	diffuse_tex: Texture2D,
 	normal_tex: Texture2D = null,
 	rim_color: Color = Color(1.0, 0.84, 0.54, 1.0),
-	light_dir: Vector2 = Vector2(-0.78, 0.62),
+	light_dir: Vector2 = Vector2(-0.78, -0.62),
 	rim_strength: float = 0.72
 ) -> ShaderMaterial:
 	if sprite == null:
@@ -418,7 +441,7 @@ static func attach_lit_sprite(
 		sprite.texture = diffuse_tex
 
 	var mat := ShaderMaterial.new()
-	var base_dir := _cached_script_dir
+	var base_dir := _resolve_script_dir()
 	var shader_path := _resolve_shader_path_from_dir(base_dir, RIM_SHADER_FILE, RIM_SHADER_PATH)
 	var shader := load(shader_path) as Shader if ResourceLoader.exists(shader_path) else null
 	if shader != null:

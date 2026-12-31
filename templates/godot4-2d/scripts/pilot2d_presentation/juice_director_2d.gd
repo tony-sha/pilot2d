@@ -54,9 +54,9 @@ class AnalyticalSpring extends RefCounted:
 		if not is_finite(velocity.x) or not is_finite(velocity.y):
 			velocity = Vector2.ZERO
 
-		var h := clampf(dt, 0.0, 0.05)
-		var target_vel := (target - _prev_target) / maxf(h, 0.0001)
-		_prev_target = target
+		var clamped_dt := clampf(dt, 0.0, 0.1)
+		var substeps := maxi(1, int(ceil(clamped_dt / 0.02)))
+		var h := clamped_dt / float(substeps)
 
 		var w := TAU * frequency
 		var k1 := damping_ratio / (PI * frequency)
@@ -65,15 +65,19 @@ class AnalyticalSpring extends RefCounted:
 
 		# Pole-matched clamped k2 for unconditional stability on large h
 		var k2_stable := maxf(k2, maxf(h * h * 0.5 + h * k1 * 0.5, h * k1))
-		var next_pos := position + h * velocity
-		var next_vel := velocity + h * (target + k3 * target_vel - next_pos - k1 * velocity) / k2_stable
-
-		if is_finite(next_pos.x) and is_finite(next_pos.y) and is_finite(next_vel.x) and is_finite(next_vel.y):
-			position = next_pos
-			velocity = next_vel
-		else:
-			position = target
-			velocity = Vector2.ZERO
+		for _i in range(substeps):
+			var target_vel := (target - _prev_target) / maxf(h, 0.0001)
+			_prev_target = target
+			var accel := (target + k3 * target_vel - position - k1 * velocity) / k2_stable
+			var next_vel := velocity + h * accel
+			var next_pos := position + h * next_vel
+			if is_finite(next_pos.x) and is_finite(next_pos.y) and is_finite(next_vel.x) and is_finite(next_vel.y):
+				velocity = next_vel
+				position = next_pos
+			else:
+				position = target
+				velocity = Vector2.ZERO
+				break
 		return position
 
 
@@ -192,7 +196,12 @@ func flash_exposure(
 	_flash_amount = maxf(_flash_amount, clampf(intensity, 0.0, 0.82))
 	var safe_decay := clampf(decay_sec if is_finite(decay_sec) else 0.35, 0.05, 2.5)
 	_flash_decay_rate = _flash_amount / safe_decay
-	_flash_tint = tint
+	_flash_tint = Color(
+		clampf(tint.r, 0.0, 1.0),
+		clampf(tint.g, 0.0, 1.0),
+		clampf(tint.b, 0.0, 1.0),
+		clampf(tint.a, 0.0, 1.0)
+	)
 	_apply_flash_visual()
 
 

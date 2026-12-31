@@ -49,12 +49,18 @@ void fragment() {
 		mask = smoothstep(0.0, 1.0, p);
 	} else if (transition_mode == 1) {
 		// Aspect-corrected radial iris wipe (0 = clear, 1 = fully closed)
-		vec2 d = UV - center_uv;
-		d.x *= aspect_ratio;
-		float max_r = length(vec2(aspect_ratio * 0.5, 0.5)) * 1.18 + soft;
-		float radius = (1.0 - p) * max_r;
-		float dist = length(d);
-		mask = smoothstep(radius - soft, radius + soft, dist);
+		if (p <= 0.0) {
+			mask = 0.0;
+		} else if (p >= 1.0) {
+			mask = 1.0;
+		} else {
+			vec2 d = UV - center_uv;
+			d.x *= aspect_ratio;
+			float max_r = length(vec2(aspect_ratio * 0.5, 0.5)) * 1.18 + soft;
+			float radius = mix(max_r, -soft, p);
+			float dist = length(d);
+			mask = smoothstep(radius - soft, radius + soft, dist);
+		}
 	} else if (transition_mode == 2) {
 		// Angled cinema bar wipe
 		vec2 dir = vec2(cos(wipe_angle), sin(wipe_angle));

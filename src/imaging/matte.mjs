@@ -16,6 +16,10 @@ const SQRT3_255 = 255 * Math.sqrt(3);
 const HEX_OPT_HASH_RE = /^#?([0-9a-fA-F]{6})$/;
 
 export function getMattingVenvDir() {
+  const override = process.env.PILOT2D_MATTING_VENV_DIR;
+  if (typeof override === 'string' && override.trim().length > 0) {
+    return override.trim();
+  }
   return path.join(os.homedir(), '.cache', 'pilot2d', 'venv');
 }
 

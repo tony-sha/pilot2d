@@ -178,7 +178,6 @@ export function generateVolumeNormalMap(image, options = {}) {
   const minZClamp = Number.isFinite(options.minZ)
     ? Math.max(0.56, Math.min(0.99, options.minZ))
     : NORMAL_MAP_MIN_Z;
-  const ySign = invertY ? -1 : 1;
 
   const total = width * height;
   const mask = new Uint8Array(total);
@@ -279,11 +278,13 @@ export function generateVolumeNormalMap(image, options = {}) {
       const gx = (gxV * volume * bevelPx * 0.14 + gxL * detail * 2.2) * strength;
       const gy = (gyV * volume * bevelPx * 0.14 + gyL * detail * 2.2) * strength;
 
-      // OpenGL (+Y up): top edge (gy > 0) points up (+Y => G > 128). DirectX invertY flips Y.
-      const [nx, ny, nz] = normalizeWithMinZ(-gx, gy * ySign, minZClamp);
+      // OpenGL (+Y up): top edge (gy > 0) points up (+Y => G > 128).
+      // Quantize OpenGL G first so DirectX invertY satisfies g_gl + g_dx === 255 on every opaque pixel.
+      const [nx, ny, nz] = normalizeWithMinZ(-gx, gy, minZClamp);
+      const gGl = clampByte(Math.round((ny * 0.5 + 0.5) * 255));
 
       out.data[pi] = clampByte(Math.round((nx * 0.5 + 0.5) * 255));
-      out.data[pi + 1] = clampByte(Math.round((ny * 0.5 + 0.5) * 255));
+      out.data[pi + 1] = invertY ? 255 - gGl : gGl;
       out.data[pi + 2] = clampByte(Math.round((nz * 0.5 + 0.5) * 255));
       out.data[pi + 3] = preserveAlpha ? srcA : 255;
     }
