@@ -38,8 +38,14 @@ uniform float light_wrap : hint_range(0.0, 0.6) = 0.18;
 uniform float light_spec_strength : hint_range(0.0, 0.8) = 0.22;
 uniform float light_spec_shininess : hint_range(4.0, 48.0) = 16.0;
 
+varying vec4 v_modulate;
+
+void vertex() {
+	// Capture pure node/vertex modulate before fragment() pre-multiplies texture(TEXTURE, UV) into COLOR.
+	v_modulate = COLOR;
+}
+
 void fragment() {
-	vec4 v_mod = COLOR;
 	vec4 tex = texture(TEXTURE, UV);
 	float a = tex.a;
 
@@ -99,8 +105,8 @@ void fragment() {
 		rgb = mix(rgb, flash_color.rgb, clamp(flash_amount, 0.0, 1.0));
 	}
 
-	rgb *= v_mod.rgb;
-	COLOR = vec4(clamp(rgb, 0.0, 1.0), a * v_mod.a * tint_color.a);
+	rgb *= v_modulate.rgb;
+	COLOR = vec4(clamp(rgb, 0.0, 1.0), a * v_modulate.a * tint_color.a);
 }
 
 void light() {

@@ -795,3 +795,72 @@ test('P2-3: programmatic runPortraitLock validates mode, feather, maxOutsideDelt
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('P83-A3: sandbox shim guards canvas.focus() with navigator.userActivation.hasBeenActive', () => {
+  const shimJs = buildOpaqueOriginSandboxShimJs({});
+
+  function runWithEnv({ origin, isFramed = false, userActivation }) {
+    let nativeCalls = 0;
+    function HTMLElement() {}
+    HTMLElement.prototype.focus = function () {
+      nativeCalls += 1;
+      return 'focused';
+    };
+    const win = { origin };
+    if (isFramed) {
+      win.self = win;
+      win.top = {};
+    } else {
+      win.self = win;
+      win.top = win;
+    }
+    const nav = userActivation === undefined ? {} : { userActivation };
+    const sandbox = {
+      window: win,
+      location: { protocol: 'http:' },
+      navigator: nav,
+      HTMLElement,
+      DOMException: Error,
+      setTimeout: () => 0,
+      Object,
+      Promise,
+    };
+    vm.createContext(sandbox);
+    new vm.Script(shimJs).runInContext(sandbox);
+    const canvas = Object.create(HTMLElement.prototype);
+    canvas.tagName = 'CANVAS';
+    const input = Object.create(HTMLElement.prototype);
+    input.tagName = 'INPUT';
+    return {
+      callCanvasFocus: () => canvas.focus(),
+      callInputFocus: () => input.focus(),
+      getNativeCalls: () => nativeCalls,
+    };
+  }
+
+  // Opaque origin, NOT activated -> canvas.focus() blocked, input.focus() allowed
+  const unactivated = runWithEnv({ origin: 'null', userActivation: { hasBeenActive: false, isActive: false } });
+  unactivated.callCanvasFocus();
+  assert.equal(unactivated.getNativeCalls(), 0);
+  unactivated.callInputFocus();
+  assert.equal(unactivated.getNativeCalls(), 1);
+
+  // Opaque origin, activated previously (isActive expired to false!) -> canvas.focus() allowed
+  const activated = runWithEnv({ origin: 'null', userActivation: { hasBeenActive: true, isActive: false } });
+  assert.equal(activated.callCanvasFocus(), 'focused');
+  assert.equal(activated.getNativeCalls(), 1);
+
+  // No userActivation API -> canvas.focus() allowed
+  const noApi = runWithEnv({ origin: 'null', userActivation: undefined });
+  assert.equal(noApi.callCanvasFocus(), 'focused');
+  assert.equal(noApi.getNativeCalls(), 1);
+
+  // Same-origin framed iframe (origin non-null, self !== top) -> still guarded before activation
+  const framedUnactivated = runWithEnv({
+    origin: 'https://example.com',
+    isFramed: true,
+    userActivation: { hasBeenActive: false, isActive: false },
+  });
+  framedUnactivated.callCanvasFocus();
+  assert.equal(framedUnactivated.getNativeCalls(), 0);
+});

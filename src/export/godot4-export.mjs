@@ -590,8 +590,32 @@ body {
   'use strict';
   const GODOT_CONFIG = $GODOT_CONFIG;
   const GODOT_THREADS_ENABLED = $GODOT_THREADS_ENABLED;
+  const canvasEl = document.getElementById('canvas');
+  if (canvasEl && typeof canvasEl.focus === 'function') {
+    const origCanvasFocus = canvasEl.focus.bind(canvasEl);
+    canvasEl.focus = function pilot2dGuardedFocus() {
+      if (typeof navigator !== 'undefined' && navigator.userActivation && !navigator.userActivation.hasBeenActive) {
+        return;
+      }
+      return origCanvasFocus.apply(canvasEl, arguments);
+    };
+    if (typeof canvasEl.addEventListener === 'function') {
+      canvasEl.addEventListener('pointerdown', function () {
+        origCanvasFocus();
+      });
+    }
+  }
   if (window.__pilot2dOpaqueOrigin && GODOT_CONFIG && typeof GODOT_CONFIG === 'object') {
     GODOT_CONFIG.persistentPaths = [];
+  }
+  if (
+    GODOT_CONFIG &&
+    typeof GODOT_CONFIG === 'object' &&
+    typeof navigator !== 'undefined' &&
+    navigator.userActivation &&
+    !navigator.userActivation.hasBeenActive
+  ) {
+    GODOT_CONFIG.focusCanvas = false;
   }
   const engine = new Engine(GODOT_CONFIG);
 
@@ -1447,7 +1471,99 @@ export function verifyWebArtifact({ webDir, zipPath }) {
 }
 
 /**
- * Verify exported macOS Universal `.app` zip (`lipo -info` for `arm64`+`x86_64`, `codesign --verify`).
+ * Pure-Node bounded Mach-O / universal fat header architecture reader.
+ * Supports fat32/fat64 (BE/LE) and single-arch 32/64-bit (BE/LE) headers with zero external tools.
+ */
+const MAX_FAT_ARCH_ENTRIES = 32;
+const MACHO_ARCH_ORDER = Object.freeze(['arm64', 'x86_64', 'i386', 'arm']);
+
+function mapMachOCpuType(cpuType) {
+  switch (cpuType >>> 0) {
+    case 0x0100000c: return 'arm64';
+    case 0x01000007: return 'x86_64';
+    case 0x00000007: return 'i386';
+    case 0x0000000c: return 'arm';
+    default: return null;
+  }
+}
+
+export function parseMachOArchitectures(buf) {
+  if (!Buffer.isBuffer(buf) && !(buf instanceof Uint8Array)) {
+    return [];
+  }
+  const view = Buffer.isBuffer(buf) ? buf : Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength);
+  if (view.length < 8) {
+    return [];
+  }
+
+  const magicBE = view.readUInt32BE(0);
+  const found = new Set();
+
+  const isFat32BE = magicBE === 0xcafebabe;
+  const isFat32LE = magicBE === 0xbebafeca;
+  const isFat64BE = magicBE === 0xcafebabf;
+  const isFat64LE = magicBE === 0xbfbafeca;
+
+  if (isFat32BE || isFat32LE || isFat64BE || isFat64LE) {
+    const isBE = isFat32BE || isFat64BE;
+    const entrySize = (isFat64BE || isFat64LE) ? 32 : 20;
+    const nfatArch = isBE ? view.readUInt32BE(4) : view.readUInt32LE(4);
+    if (nfatArch === 0 || nfatArch > MAX_FAT_ARCH_ENTRIES) {
+      return [];
+    }
+    if (view.length < 8 + nfatArch * entrySize) {
+      return [];
+    }
+    for (let i = 0; i < nfatArch; i += 1) {
+      const entryOffset = 8 + i * entrySize;
+      const cpuType = isBE ? view.readUInt32BE(entryOffset) : view.readUInt32LE(entryOffset);
+      const arch = mapMachOCpuType(cpuType);
+      if (arch) found.add(arch);
+    }
+  } else if (magicBE === 0xfeedfacf || magicBE === 0xcffaedfe) {
+    if (view.length < 32) {
+      return [];
+    }
+    const isBE = magicBE === 0xfeedfacf;
+    const cpuType = isBE ? view.readUInt32BE(4) : view.readUInt32LE(4);
+    const arch = mapMachOCpuType(cpuType);
+    if (arch) found.add(arch);
+  } else if (magicBE === 0xfeedface || magicBE === 0xcefaedfe) {
+    if (view.length < 28) {
+      return [];
+    }
+    const isBE = magicBE === 0xfeedface;
+    const cpuType = isBE ? view.readUInt32BE(4) : view.readUInt32LE(4);
+    const arch = mapMachOCpuType(cpuType);
+    if (arch) found.add(arch);
+  } else {
+    return [];
+  }
+
+  return MACHO_ARCH_ORDER.filter((arch) => found.has(arch));
+}
+
+export function inspectMachOArchitectures(filePath) {
+  if (typeof filePath !== 'string' || filePath.length === 0) {
+    return [];
+  }
+  assertNoNullByte(filePath, 'machOPath');
+  let stat;
+  try {
+    stat = fs.lstatSync(filePath);
+  } catch {
+    return [];
+  }
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    return [];
+  }
+  // Max fat_header (8) + MAX_FAT_ARCH_ENTRIES (32) * fat_arch_64 (32) = 1032 bytes
+  const headerBuf = readHeaderBytes(filePath, 8 + MAX_FAT_ARCH_ENTRIES * 32, 0);
+  return parseMachOArchitectures(headerBuf);
+}
+
+/**
+ * Verify exported macOS Universal `.app` zip (pure-Node Mach-O header check for `arm64`+`x86_64`, `codesign --verify`).
  */
 export function verifyMacosArtifact({ zipPath, execFileImpl = defaultExecCapture }) {
   const errors = [];
@@ -1504,11 +1620,10 @@ export function verifyMacosArtifact({ zipPath, execFileImpl = defaultExecCapture
       return { ok: false, errors, verification: { zipValid: true, hasAppBundle: true } };
     }
 
-    const lipoRes = execFileImpl('lipo', ['-info', mainBin], { timeout: 30_000 });
-    const lipoText = `${lipoRes?.stdout || ''}\n${lipoRes?.stderr || ''}`;
-    const hasArm64 = /\barm64\b/.test(lipoText);
-    const hasX86_64 = /\bx86_64\b/.test(lipoText);
-    if (!lipoRes || lipoRes.status !== 0 || !hasArm64 || !hasX86_64) {
+    const archs = inspectMachOArchitectures(mainBin);
+    const hasArm64 = archs.includes('arm64');
+    const hasX86_64 = archs.includes('x86_64');
+    if (!hasArm64 || !hasX86_64) {
       errors.push(`macOS binary not verified universal (arm64=${hasArm64}, x86_64=${hasX86_64})`);
     }
 
@@ -1528,7 +1643,7 @@ export function verifyMacosArtifact({ zipPath, execFileImpl = defaultExecCapture
         hasArm64,
         hasX86_64,
         codesignOk,
-        archs: [hasArm64 ? 'arm64' : null, hasX86_64 ? 'x86_64' : null].filter(Boolean),
+        archs,
       },
     };
   } finally {

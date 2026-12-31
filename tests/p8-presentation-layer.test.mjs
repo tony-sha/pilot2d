@@ -432,12 +432,23 @@ test('P8-A2/A3/A4: pilot2d init installs all P8 shaders and presentation scripts
       assert.ok(fs.existsSync(path.join(dir, rel)), `Missing scaffolded file: ${rel}`);
     }
 
-    // Consumer Amendment #1: directional rim only + real void light() + preserve vertex COLOR / Sprite2D.modulate
+    // Consumer Amendment #1 + P83-A1: directional rim only + real void light() + varying v_modulate captured in vertex() (no fragment COLOR read / tex^2)
     const rimSrc = fs.readFileSync(path.join(dir, 'shaders/pilot2d_sprite_rim_light.gdshader'), 'utf8');
     assert.match(rimSrc, /void\s+light\s*\(\)/);
-    assert.match(rimSrc, /vec4\s+v_mod\s*=\s*COLOR;/);
-    assert.match(rimSrc, /rgb\s*\*=\s*v_mod\.rgb;/);
-    assert.match(rimSrc, /a\s*\*\s*v_mod\.a\s*\*\s*tint_color\.a/);
+    assert.match(rimSrc, /varying\s+vec4\s+v_modulate\s*;/);
+    const vertexMatch = rimSrc.match(/void\s+vertex\s*\(\)\s*\{([\s\S]*?)\}/);
+    assert.ok(vertexMatch, 'Expected void vertex() block in pilot2d_sprite_rim_light.gdshader');
+    assert.match(vertexMatch[1], /v_modulate\s*=\s*COLOR\s*;/);
+    const fragMatch = rimSrc.match(/void\s+fragment\s*\(\)\s*\{([\s\S]*?)\n\}/);
+    assert.ok(fragMatch, 'Expected void fragment() block in pilot2d_sprite_rim_light.gdshader');
+    const fragBody = fragMatch[1];
+    assert.doesNotMatch(fragBody, /=\s*COLOR\b/, 'fragment() must not read COLOR (Godot 4 pre-multiplies texture into fragment COLOR)');
+    // Every COLOR token in fragment() must only appear as the LHS of the final assignment (`COLOR = vec4(...)`)
+    const colorLines = fragBody.split('\n').filter((line) => /\bCOLOR\b/.test(line.replace(/\/\/.*$/, '')));
+    assert.equal(colorLines.length, 1, `Expected exactly 1 COLOR write line in fragment(), found: ${JSON.stringify(colorLines)}`);
+    assert.match(colorLines[0], /^\s*COLOR\s*=\s*vec4\(/);
+    assert.match(rimSrc, /rgb\s*\*=\s*v_modulate\.rgb;/);
+    assert.match(rimSrc, /a\s*\*\s*v_modulate\.a\s*\*\s*tint_color\.a/);
     assert.doesNotMatch(rimSrc, /omni_edge/);
     assert.doesNotMatch(rimSrc, /pow\s*\(\s*edge\s*,\s*0\.5\s*\)/);
     // P8.2-A1: Godot 4 2D +Y down normal-map & alpha-gradient orientation

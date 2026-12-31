@@ -25,6 +25,11 @@ import {
   validateTemplatesUrl,
   verifyWindowsArtifact,
 } from '../src/index.mjs';
+import {
+  inspectMachOArchitectures,
+  parseMachOArchitectures,
+  verifyMacosArtifact,
+} from '../src/export/godot4-export.mjs';
 
 const BIN = path.resolve('bin/pilot2d.mjs');
 const FAKE_MAC_PREFIX = '/' + 'Users';
@@ -510,11 +515,17 @@ test('mock-runner full 5-target export restores export_presets.cfg and keeps pas
       if (bin === 'unzip') {
         const dest = args[args.indexOf('-d') + 1];
         fs.mkdirSync(path.join(dest, 'Demo.app', 'Contents', 'MacOS'), { recursive: true });
-        fs.writeFileSync(path.join(dest, 'Demo.app', 'Contents', 'MacOS', 'Demo'), 'bin', 'utf8');
+        // Emit a real universal 32-bit fat Mach-O header (0xCAFEBABE, x86_64 + arm64)
+        const fat = Buffer.alloc(8 + 20 * 2);
+        fat.writeUInt32BE(0xcafebabe, 0);
+        fat.writeUInt32BE(2, 4);
+        fat.writeUInt32BE(0x01000007, 8); // x86_64
+        fat.writeUInt32BE(0x0100000c, 28); // arm64
+        fs.writeFileSync(path.join(dest, 'Demo.app', 'Contents', 'MacOS', 'Demo'), fat);
         return { status: 0, stdout: '', stderr: '' };
       }
       if (bin === 'lipo') {
-        return { status: 0, stdout: 'Architectures in the fat file: Demo are: x86_64 arm64\n', stderr: '' };
+        return { status: 1, stdout: '', stderr: 'Xcode license not accepted (must not be called)' };
       }
       if (bin === 'codesign') {
         return { status: 0, stdout: '', stderr: '' };
@@ -884,6 +895,138 @@ test('include_filter and exclude_filter defaults, overrides, empty opt-out, CLI 
       '--dry-run', '--json',
     ]);
     assert.equal(okDry.status, 0, okDry.stderr || okDry.stdout);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('P83-A2: pure-Node Mach-O / fat header reader parses universal and single-arch headers without lipo/file', () => {
+  const buildFat = (magicBE, entrySize, isBE, cpuTypes) => {
+    const buf = Buffer.alloc(8 + cpuTypes.length * entrySize);
+    buf.writeUInt32BE(magicBE, 0);
+    if (isBE) buf.writeUInt32BE(cpuTypes.length, 4);
+    else buf.writeUInt32LE(cpuTypes.length, 4);
+    cpuTypes.forEach((cpu, i) => {
+      const off = 8 + i * entrySize;
+      if (isBE) buf.writeUInt32BE(cpu, off);
+      else buf.writeUInt32LE(cpu, off);
+    });
+    return buf;
+  };
+  const buildThin = (magicBE, headerSize, isBE, cpuType) => {
+    const buf = Buffer.alloc(headerSize);
+    buf.writeUInt32BE(magicBE, 0);
+    if (isBE) buf.writeUInt32BE(cpuType, 4);
+    else buf.writeUInt32LE(cpuType, 4);
+    return buf;
+  };
+
+  // Universal fat32 BE (0xCAFEBABE): x86_64 + arm64 -> canonical ['arm64', 'x86_64']
+  assert.deepEqual(
+    parseMachOArchitectures(buildFat(0xcafebabe, 20, true, [0x01000007, 0x0100000c, 0x0100000c])),
+    ['arm64', 'x86_64'],
+  );
+  // Universal fat32 LE (0xBEBAFECA)
+  assert.deepEqual(
+    parseMachOArchitectures(buildFat(0xbebafeca, 20, false, [0x0100000c, 0x01000007])),
+    ['arm64', 'x86_64'],
+  );
+  // Universal fat64 BE (0xCAFEBABF) & LE (0xBFBAFECA)
+  assert.deepEqual(
+    parseMachOArchitectures(buildFat(0xcafebabf, 32, true, [0x01000007, 0x0100000c])),
+    ['arm64', 'x86_64'],
+  );
+  assert.deepEqual(
+    parseMachOArchitectures(buildFat(0xbfbafeca, 32, false, [0x0100000c, 0x01000007])),
+    ['arm64', 'x86_64'],
+  );
+
+  // Single-arch 64-bit BE/LE (0xFEEDFACF / 0xCFFAEDFE)
+  assert.deepEqual(parseMachOArchitectures(buildThin(0xcffaedfe, 32, false, 0x0100000c)), ['arm64']);
+  assert.deepEqual(parseMachOArchitectures(buildThin(0xcffaedfe, 32, false, 0x01000007)), ['x86_64']);
+  assert.deepEqual(parseMachOArchitectures(buildThin(0xfeedfacf, 32, true, 0x0100000c)), ['arm64']);
+
+  // Single-arch 32-bit BE/LE (0xFEEDFACE / 0xCEFAEDFE)
+  assert.deepEqual(parseMachOArchitectures(buildThin(0xfeedface, 28, true, 0x00000007)), ['i386']);
+  assert.deepEqual(parseMachOArchitectures(buildThin(0xcefaedfe, 28, false, 0x0000000c)), ['arm']);
+
+  // Invalid, truncated, Java classfile (nfat_arch > 32), nfat_arch === 0, non-Mach-O
+  assert.deepEqual(parseMachOArchitectures(Buffer.alloc(0)), []);
+  assert.deepEqual(parseMachOArchitectures(Buffer.from('CF', 'hex')), []);
+  assert.deepEqual(parseMachOArchitectures(Buffer.from('not a macho binary at all')), []);
+  const javaClass = Buffer.alloc(64);
+  javaClass.writeUInt32BE(0xcafebabe, 0);
+  javaClass.writeUInt32BE(65, 4); // Java 21 major version > 32
+  assert.deepEqual(parseMachOArchitectures(javaClass), []);
+  assert.deepEqual(parseMachOArchitectures(buildFat(0xcafebabe, 20, true, [])), []); // nfat_arch === 0
+  const truncFat = Buffer.alloc(16);
+  truncFat.writeUInt32BE(0xcafebabe, 0);
+  truncFat.writeUInt32BE(2, 4);
+  assert.deepEqual(parseMachOArchitectures(truncFat), []);
+  const truncThin64 = Buffer.alloc(16);
+  truncThin64.writeUInt32BE(0xcffaedfe, 0);
+  truncThin64.writeUInt32LE(0x0100000c, 4);
+  assert.deepEqual(parseMachOArchitectures(truncThin64), []);
+  const truncThin32 = Buffer.alloc(16);
+  truncThin32.writeUInt32BE(0xcefaedfe, 0);
+  truncThin32.writeUInt32LE(0x0000000c, 4);
+  assert.deepEqual(parseMachOArchitectures(truncThin32), []);
+
+  // File helper + verifyMacosArtifact succeeding even when lipo/file fail with Xcode stub error
+  const tmp = makeTempDir('pilot2d-p83-macho-');
+  try {
+    const universalBin = buildFat(0xcafebabe, 20, true, [0x0100000c, 0x01000007]);
+    const binPath = path.join(tmp, 'Demo');
+    fs.writeFileSync(binPath, universalBin);
+    assert.deepEqual(inspectMachOArchitectures(binPath), ['arm64', 'x86_64']);
+    assert.deepEqual(inspectMachOArchitectures(path.join(tmp, 'missing')), []);
+    const symPath = path.join(tmp, 'sym-bin');
+    fs.symlinkSync(binPath, symPath);
+    assert.deepEqual(inspectMachOArchitectures(symPath), []);
+
+    const realGodotBin = '/Applications/Godot.app/Contents/MacOS/Godot';
+    if (process.platform === 'darwin' && fs.existsSync(realGodotBin)) {
+      const godotArchs = inspectMachOArchitectures(realGodotBin);
+      assert.deepEqual(godotArchs, ['arm64']);
+    }
+
+    const zipPath = path.join(tmp, 'demo-macos.zip');
+    fs.writeFileSync(zipPath, buildMinimalZip([{ name: 'Demo.app/Contents/MacOS/Demo', content: universalBin }]));
+
+    const badZipPath = path.join(tmp, 'bad-macos.zip');
+    fs.writeFileSync(badZipPath, buildMinimalZip([{ name: 'Demo.app/Contents/MacOS/Demo', content: 'not-macho' }]));
+
+    const invoked = [];
+    const mockExec = (bin, args) => {
+      invoked.push(bin);
+      if (bin === 'unzip') {
+        const dest = args[args.indexOf('-d') + 1];
+        const srcZip = args[args.length - 3];
+        fs.mkdirSync(path.join(dest, 'Demo.app', 'Contents', 'MacOS'), { recursive: true });
+        const payload = srcZip === zipPath ? universalBin : Buffer.from('not-macho');
+        fs.writeFileSync(path.join(dest, 'Demo.app', 'Contents', 'MacOS', 'Demo'), payload);
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      if (bin === 'lipo' || bin === 'file') {
+        return { status: 69, stdout: '', stderr: 'You have not agreed to the Xcode license agreements' };
+      }
+      if (bin === 'codesign') {
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      return { status: 1, stdout: '', stderr: `unexpected ${bin}` };
+    };
+
+    if (process.platform === 'darwin') {
+      const okRes = verifyMacosArtifact({ zipPath, execFileImpl: mockExec });
+      assert.equal(okRes.ok, true, JSON.stringify(okRes.errors));
+      assert.deepEqual(okRes.verification.archs, ['arm64', 'x86_64']);
+      assert.equal(invoked.includes('lipo'), false, 'verifyMacosArtifact must not invoke lipo');
+      assert.equal(invoked.includes('file'), false, 'verifyMacosArtifact must not invoke file');
+
+      const badRes = verifyMacosArtifact({ zipPath: badZipPath, execFileImpl: mockExec });
+      assert.equal(badRes.ok, false);
+      assert.deepEqual(badRes.verification.archs, []);
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 import {
@@ -1285,5 +1286,76 @@ test('P1-1 & P2-1..P2-4 regression: false-PASS prevention, zip sweep exclusion, 
     assert.equal(containsHostPath(JSON.stringify(p24Res)), false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('P83-A3: branded web shells (default, minimal, noir) guard programmatic canvas.focus() with userActivation.hasBeenActive', () => {
+  for (const theme of ALLOWED_WEB_THEMES) {
+    const html = buildBrandedWebShellHtml({ theme, title: `Theme ${theme}` });
+    const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
+    assert.ok(scripts.length >= 2, `Expected inline bootstrap script for theme ${theme}`);
+    const body = scripts[scripts.length - 1][1]
+      .replace('$GODOT_CONFIG', '{ focusCanvas: true, persistentPaths: ["/user"] }')
+      .replace('$GODOT_THREADS_ENABLED', 'false');
+
+    const runShell = (userActivation) => {
+      let nativeFocusCalls = 0;
+      let seenConfig = null;
+      const listeners = new Map();
+      const canvas = {
+        focus() {
+          nativeFocusCalls += 1;
+          return 'focused';
+        },
+        addEventListener(type, fn) {
+          listeners.set(type, fn);
+        },
+      };
+      const elMap = {
+        canvas,
+        status: { classList: { add() {} } },
+        'status-progress-bar': { classList: { add() {}, remove() {} }, setAttribute() {}, style: {} },
+        'status-progress-fill': { style: {} },
+        'status-caption': { textContent: '' },
+        'status-notice': { textContent: '', classList: { add() {} } },
+      };
+      function FakeEngine(cfg) {
+        seenConfig = cfg;
+      }
+      FakeEngine.getMissingFeatures = () => [];
+      FakeEngine.prototype.startGame = () => Promise.resolve();
+
+      const sandbox = {
+        window: { __pilot2dOpaqueOrigin: true },
+        document: { getElementById: (id) => elMap[id] ?? null },
+        navigator: userActivation === undefined ? {} : { userActivation },
+        Engine: FakeEngine,
+        console,
+        Promise,
+      };
+      vm.createContext(sandbox);
+      new vm.Script(body).runInContext(sandbox);
+      return {
+        canvas,
+        listeners,
+        getNativeFocusCalls: () => nativeFocusCalls,
+        getSeenConfig: () => seenConfig,
+      };
+    };
+
+    // Before activation: programmatic focus skipped & focusCanvas disabled; pointerdown still focuses
+    const pre = runShell({ hasBeenActive: false, isActive: false });
+    assert.equal(pre.getSeenConfig().focusCanvas, false, `${theme}: focusCanvas must be disabled before activation`);
+    pre.canvas.focus();
+    assert.equal(pre.getNativeFocusCalls(), 0, `${theme}: canvas.focus() must be skipped before activation`);
+    assert.ok(pre.listeners.has('pointerdown'), `${theme}: expected pointerdown focus handler`);
+    pre.listeners.get('pointerdown')();
+    assert.equal(pre.getNativeFocusCalls(), 1, `${theme}: explicit pointerdown must focus canvas`);
+
+    // After activation (even when transient isActive expired): programmatic focus allowed
+    const post = runShell({ hasBeenActive: true, isActive: false });
+    assert.equal(post.getSeenConfig().focusCanvas, true, `${theme}: focusCanvas stays true after activation`);
+    assert.equal(post.canvas.focus(), 'focused', `${theme}: canvas.focus() must succeed after hasBeenActive`);
+    assert.equal(post.getNativeFocusCalls(), 1);
   }
 });

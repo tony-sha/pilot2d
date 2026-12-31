@@ -120,6 +120,13 @@ export function buildOpaqueOriginSandboxShimJs(workletDataUrls = {}) {
     }
   }
 
+  let isFramed = false;
+  try {
+    isFramed = typeof window.self !== 'undefined' && typeof window.top !== 'undefined' && window.self !== window.top;
+  } catch (_) {
+    isFramed = true;
+  }
+
   if (isOpaque) {
     try {
       const swStub = {
@@ -140,16 +147,20 @@ export function buildOpaqueOriginSandboxShimJs(workletDataUrls = {}) {
     } catch (_) {
       // Ignore environments where navigator.serviceWorker cannot be redefined.
     }
+  }
+
+  if (isOpaque || isFramed) {
     try {
       if (typeof HTMLElement !== 'undefined' && HTMLElement.prototype && typeof HTMLElement.prototype.focus === 'function') {
         const origFocus = HTMLElement.prototype.focus;
         HTMLElement.prototype.focus = function pilot2dSandboxFocus() {
           if (
             this &&
-            this.tagName === 'CANVAS' &&
+            typeof this.tagName === 'string' &&
+            this.tagName.toUpperCase() === 'CANVAS' &&
             typeof navigator !== 'undefined' &&
             navigator.userActivation &&
-            !navigator.userActivation.isActive
+            !navigator.userActivation.hasBeenActive
           ) {
             return;
           }
