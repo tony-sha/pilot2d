@@ -69,6 +69,13 @@ Run real Godot 4.8 gameplay replays without ever stealing OS focus, inspect high
 
 ---
 
+## What's New in `v0.3.0`
+
+- **`pilot2d web smoke --actions`**: muted, zero-focus-steal automated browser input/focus E2E verification (`--action-timeout-ms`), OOPIF and `<iframe sandbox="allow-scripts">` keypress routing, POSIX process-group anti-orphan Chrome cleanup, and clean Node 26 teardown (`closeAllConnections` + stdio destroy/unref).
+- **Procedural SFX, loop-seam check & parts-rig joint preview**: added `pilot2d audio sfx` (thin `earshot` adapter chaining `audio prep` + `audio verify`), `pilot2d audio verify --loop-check` (strict WAV `blockAlign` + seam click gate), and `pilot2d anim sheet-ingest --facing <left|right> --strict-joints` emitting `parts-rig-preview.png`.
+- **Cinema Presentation & Juice Layer + dome normal maps**: shipped `pilot2d asset normal-map`, three WebGL2 Compatibility-safe shaders (`pilot2d_cinema_grade.gdshader`, `pilot2d_sprite_rim_light.gdshader`, `pilot2d_transition.gdshader`), and the 8-script `pilot2d_presentation/` suite (`atmosphere_2d.gd`, `camera_rig_2d.gd`, `foley_player_2d.gd`, `juice_director_2d.gd`, `portrait_stage_2d.gd`, `transition_layer.gd`, `ui_polish.gd`, `vfx_burst_2d.gd`).
+- **Hardening & export fixes**: fixed `pilot2d_sprite_rim_light.gdshader` `tex^2`/`alpha^2` darkening via `vertex()` `varying vec4 v_modulate`, aligned `+Y down` 2D normal-map lighting, added pure-Node Mach-O/fat header verification for `export --targets macos` (no Xcode `lipo` required), guarded sandboxed/framed `canvas.focus()` with `navigator.userActivation?.hasBeenActive`, synced `plugin.cfg` to `0.3.0`, and hardened Node 20/26 compatibility.
+
 ## What's New in `v0.2.0`
 
 - **`pilot2d anim sheet-ingest`** (frames & `--mode parts`): ingest `.png`/`.jpg`/`.jpeg`/`.webp` multi-frame strips or cutout puppet anatomy sheets with OKLab flood matting (`--clean-pockets`), height lock, bottom-center anchoring, Godot 4 `.tres`, preview & treadmill APNGs, and pivot-inferred `parts-manifest.json`.
@@ -192,7 +199,7 @@ Separate stage timings from `showcase-metrics.json` (total cold wall-clock `7.8 
 
 ## Documentation & Links
 
-- [`CHANGELOG.md`](CHANGELOG.md) — release history (`v0.2.0`, `v0.1.0`)
+- [`CHANGELOG.md`](CHANGELOG.md) — release history (`v0.3.0`, `v0.2.0`, `v0.1.0`)
 - [`examples/combat-motion-showcase/README.md`](examples/combat-motion-showcase/README.md) — reproducible MIT showcase
 - [`docs/2d-industrialization-sop.md`](docs/2d-industrialization-sop.md) — full stylized 2D industrialization SOP
 - [`docs/EXTERNAL-VALIDATION-CHECKLIST.md`](docs/EXTERNAL-VALIDATION-CHECKLIST.md) — unguided 5-developer validation protocol

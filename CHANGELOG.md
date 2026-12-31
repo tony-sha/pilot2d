@@ -4,6 +4,41 @@ All notable changes to `pilot2d` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-31
+
+Adds automated muted browser input/focus verification for web exports (`web smoke --actions`), procedural SFX generation and loop-seam verification (`audio sfx`, `audio verify --loop-check`), parts-rig joint preview (`anim sheet-ingest --facing/--strict-joints`), the Cinema Presentation & Juice Layer (`pilot2d_presentation/` and WebGL2-safe shaders), procedural dome normal-map generation (`asset normal-map`), and cross-platform export/shader/Node 20-26 hardening — still with zero runtime dependencies (`"dependencies": {}`).
+
+### Added
+
+- **Automated Browser Action Smoke & Safe Chrome Cleanup (`pilot2d web smoke --actions`)**
+  - Added schema-validated `--actions <steps.json>` and `--action-timeout-ms` support for muted, zero-focus-steal headless Chrome CDP end-to-end input, key, pointer, wait, and visual/state assertions (`src/schema/web-smoke-actions.mjs`).
+  - Added OOPIF and `<iframe sandbox="allow-scripts">` child-session keypress routing plus POSIX process-group anti-orphan Chrome cleanup on completion, timeout, or failure.
+- **Procedural SFX Adapter, Loop-Click Check & Parts-Rig Joint Preview**
+  - Added `pilot2d audio sfx --prompt "<desc>" --out <file.wav|ogg>` thin zero-dependency adapter (`--count`, `--no-prep`, `--no-verify`, `--earshot-bin`, `--dry-run`) chaining `audio prep` + `audio verify` with schema-validated `audio-sfx-report.json`.
+  - Added `pilot2d audio verify --loop-check [--max-loop-click-db -50]` strict WAV loop-seam click detector with exact `blockAlign` validation and non-finite input guards.
+  - Added `--facing <left|right>` and `--strict-joints` joint-overlap preview checks to `pilot2d anim sheet-ingest --mode parts`, emitting `parts-rig-preview.png` and structured joint metrics in `sheet-ingest-report.json`.
+- **Cinema Presentation & Juice Layer (`templates/godot4-2d/`)**
+  - Added three WebGL2 Compatibility-safe shaders: `pilot2d_cinema_grade.gdshader` (single `hint_screen_texture` pass, 9 taps), `pilot2d_sprite_rim_light.gdshader` (directional lit-side rim, native `PointLight2D` normal-map shading, dual-channel focus highlight), and `pilot2d_transition.gdshader` (`fade`, `iris`, `cinema_wipe`, `ink_dissolve`, 0 screen taps).
+  - Added eight drop-in GDScript presentation modules under `templates/godot4-2d/scripts/pilot2d_presentation/`: `atmosphere_2d.gd`, `camera_rig_2d.gd`, `foley_player_2d.gd`, `juice_director_2d.gd`, `portrait_stage_2d.gd`, `transition_layer.gd`, `ui_polish.gd`, and `vfx_burst_2d.gd`.
+  - Added `pilot2d asset normal-map` zero-dependency spherical-dome EDT + interior-clamped 3×3 Sobel tangent-space normal-map generator (`--suffix` defaulting to `*_n.png`, `--volume`, `--detail`, `--strength`, `--bevel-px`, `--invert-y`) with schema-validated `normal-map-report.json`.
+- **Plugin Version Alignment**
+  - Aligned `templates/godot4-2d/addons/pilot2d_runtime/plugin.cfg` to `version="0.3.0"` matching `package.json` and `pilot2d --version`.
+
+### Fixed
+
+- **Sprite Rim-Light Modulate Preservation (`pilot2d_sprite_rim_light.gdshader`)**
+  - Captured pure node/vertex modulate into `varying vec4 v_modulate` inside `vertex()` before `fragment()` pre-multiplies `texture(TEXTURE, UV)` into `COLOR`, eliminating `tex^2`/`alpha^2` darkening on sprites.
+  - Aligned outward 2D silhouette normal and OpenGL `+Y up` normal-map Y inversion to Godot 4 2D `+Y down` light-direction convention.
+- **Pure-Node macOS Export Binary Verification (`pilot2d export --targets macos`)**
+  - Added a pure-Node Mach-O / universal fat header reader for verifying exported macOS architectures without relying on Xcode `lipo`.
+- **Sandboxed Web Embed Focus Guard (`src/export/single-html.mjs`)**
+  - Guarded `canvas.focus()` inside opaque-origin and cross-frame sandboxed embeds behind `navigator.userActivation?.hasBeenActive` so unactivated iframes do not trigger unwanted focus errors or theft.
+- **Presentation, Normal-Map, PNG & Shader Budget Hardening**
+  - Ref-counted real-time hitstop in `juice_director_2d.gd` with guaranteed timescale restoration on exit/multi-instance overlap, restrained bloom, tapered motion ribbons, high-contrast disabled UI states, font-independent vector typewriter caret, `foley_player_2d.gd` `base_volume_db` support, and script-relative vendoring paths.
+  - Enforced pre-write batch path-collision and PNG integrity checks in `asset normal-map`, quantized OpenGL green before DirectX `--invert-y` so `g_gl + g_dx === 255` on every opaque pixel, and tightened active shader tap/pass budget enforcement in `pilot2d shader audit`.
+- **Node 20 & Node 26 Compatibility (`src/export/web-smoke.mjs`, `tests/`)**
+  - Guarded live WebSocket CDP tests when `globalThis.WebSocket` is absent (Node 20 CI compatibility) and destroyed/unref'd Chrome stdio handles plus closed static HTTP keep-alive connections cleanly on teardown to avoid Node 26 `PipeWrap` hangs.
+
 ## [0.2.0] - 2026-12-29
 
 Adds multi-frame sprite sheet ingestion (frames and cutout parts mode), background-immune motion-slide auditing, Godot 4 living performance rigs, opaque screenshot classification, deterministic `--project` aesthetic audit bucket precedence, and CLI `--version` reporting — still with zero runtime dependencies (`"dependencies": {}`).

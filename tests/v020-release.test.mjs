@@ -294,21 +294,21 @@ func _init() -> void:
 test('V3: v0.2.0 metadata, CLI --version/-v, CHANGELOG, and bilingual READMEs stay consistent', () => {
   const pkg = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8'));
   assert.equal(pkg.name, 'pilot2d');
-  assert.equal(pkg.version, '0.2.0');
+  assert.match(String(pkg.version), /^\d+\.\d+\.\d+$/);
   assert.deepEqual(pkg.dependencies, {});
   assert.deepEqual(pkg.devDependencies, {});
 
   const verRes = runCli(['--version']);
   assert.equal(verRes.status, 0, verRes.stderr);
-  assert.equal(verRes.stdout.trim(), '0.2.0');
+  assert.equal(verRes.stdout.trim(), pkg.version);
 
   const shortVerRes = runCli(['-v']);
   assert.equal(shortVerRes.status, 0, shortVerRes.stderr);
-  assert.equal(shortVerRes.stdout.trim(), '0.2.0');
+  assert.equal(shortVerRes.stdout.trim(), pkg.version);
 
   const jsonVerRes = runCli(['--version', '--json']);
   assert.equal(jsonVerRes.status, 0, jsonVerRes.stderr);
-  assert.deepEqual(JSON.parse(jsonVerRes.stdout), { version: '0.2.0' });
+  assert.deepEqual(JSON.parse(jsonVerRes.stdout), { version: pkg.version });
 
   // Export subcommand --version must NOT be hijacked by top-level --version
   const exportHelpRes = runCli(['export', '--version', '1.0.0', '--help']);
@@ -316,8 +316,7 @@ test('V3: v0.2.0 metadata, CLI --version/-v, CHANGELOG, and bilingual READMEs st
   assert.match(exportHelpRes.stdout, /Usage:/);
 
   const changelog = fs.readFileSync(path.resolve('CHANGELOG.md'), 'utf8');
-  const firstHeading = changelog.match(/^## \[[^\]]+\]/m);
-  assert.ok(firstHeading && firstHeading[0] === '## [0.2.0]', `expected top heading ## [0.2.0], got ${firstHeading?.[0]}`);
+  assert.match(changelog, /^## \[0\.2\.0\]/m, 'expected CHANGELOG.md to retain ## [0.2.0]');
   assert.match(changelog, /sheet-ingest/);
   assert.match(changelog, /audit-motion/);
   assert.match(changelog, /shoulder_max_offset_x/);

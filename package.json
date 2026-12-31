@@ -1,6 +1,6 @@
 {
   "name": "pilot2d",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Zero-dependency AI-agent-native 2D stylized game asset pipeline, visual aesthetics gate, and Godot 4 deterministic playtest CLI.",
   "type": "module",
   "license": "MIT",

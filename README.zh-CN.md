@@ -69,6 +69,13 @@ AI 重绘表情时常出现 2–5 px 头部漂移或衣物篡改，而全局色�
 
 ---
 
+## `v0.3.0` 新增能力
+
+- **`pilot2d web smoke --actions`**：静音、零抢焦点自动化浏览器输入/焦点 E2E 验证（`--action-timeout-ms`），支持 OOPIF 与 `<iframe sandbox="allow-scripts">` 子会话按键路由、POSIX 进程组防孤儿 Chrome 回收，以及 Node 26 `PipeWrap` 干净退出修复。
+- **程序化音效、循环接缝检测与部件关节预览**：新增 `pilot2d audio sfx`（零依赖 `earshot` 薄适配层，默认串联 `audio prep` + `audio verify`）、`pilot2d audio verify --loop-check`（严格 `blockAlign` 与接缝爆音门禁）以及 `pilot2d anim sheet-ingest --facing <left|right> --strict-joints`（输出 `parts-rig-preview.png` 与关节重叠报告）。
+- **电影级表现与打击感套件 + 穹顶法线贴图**：发布 `pilot2d asset normal-map`、三款 WebGL2 Compatibility 安全着色器（`pilot2d_cinema_grade.gdshader`、`pilot2d_sprite_rim_light.gdshader`、`pilot2d_transition.gdshader`）及 8 个 `pilot2d_presentation/` GDScript 脚本（`atmosphere_2d.gd`、`camera_rig_2d.gd`、`foley_player_2d.gd`、`juice_director_2d.gd`、`portrait_stage_2d.gd`、`transition_layer.gd`、`ui_polish.gd`、`vfx_burst_2d.gd`）。
+- **核心加固与跨平台导出修复**：通过 `vertex()` 中的 `varying vec4 v_modulate` 修复 `pilot2d_sprite_rim_light.gdshader` 的 `tex^2`/`alpha^2` 变暗问题，对齐 Godot 4 2D `+Y down` 法线方向，新增不依赖 Xcode `lipo` 的纯 Node Mach-O/fat header 校验（`export --targets macos`），在沙箱/嵌入网页中以 `navigator.userActivation?.hasBeenActive` 守护 `canvas.focus()`，将 `plugin.cfg` 同步至 `0.3.0`，并完善 Node 20/26 测试兼容性。
+
 ## `v0.2.0` 新增能力
 
 - **`pilot2d anim sheet-ingest`**（帧序列与 `--mode parts` 部件切分）：支持 `.png`/`.jpg`/`.jpeg`/`.webp` 多帧动作表与剪纸骨骼部件表，集成 OKLab 泛洪抠图（`--clean-pockets`）、高度锁定、脚底锚定、Godot 4 `.tres`、棋盘格预览/跑步机 APNG 与自动锚点推断 `parts-manifest.json`。
@@ -192,7 +199,7 @@ npx pilot2d vm down
 
 ## 相关文档
 
-- [`CHANGELOG.md`](CHANGELOG.md) — 发布日志（`v0.2.0`、`v0.1.0`）
+- [`CHANGELOG.md`](CHANGELOG.md) — 发布日志（`v0.3.0`、`v0.2.0`、`v0.1.0`）
 - [`examples/combat-motion-showcase/README.md`](examples/combat-motion-showcase/README.md) — 可复现 MIT 演示项目
 - [`docs/2d-industrialization-sop.md`](docs/2d-industrialization-sop.md) — 风格化 2D 工业化 SOP
 - [`docs/EXTERNAL-VALIDATION-CHECKLIST.md`](docs/EXTERNAL-VALIDATION-CHECKLIST.md) — 5 位开发者无引导验证清单
